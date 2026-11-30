@@ -34,3 +34,8 @@ phase3_integrated_20261029/results/intent_pair_predictions.csv
 phase3_integrated_20261029/results/*.jsonl
 phase3_integrated_20261029/results/*.joblib
 phase2_review_stt_20261029/stt/manifest12.csv
+
+# API 키, 실험 결과(원문 전사 포함)
+.env
+outputs/experiment/
+outputs/cache/
