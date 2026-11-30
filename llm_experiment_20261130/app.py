@@ -4,10 +4,14 @@
 """
 import html
 import json
+import sys
 import time
 from pathlib import Path
 
 import streamlit as st
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from run import alert_chain  # noqa: E402  실험과 같은 규칙 함수로 근거 문장을 묶는다
 
 RES = Path(__file__).resolve().parent.parent / "outputs" / "experiment"
 TYPE_KO = {"normal": "정상 답변", "temporary_drift": "잠깐 샜다 돌아옴", "sustained_drift": "계속 샘"}
@@ -79,7 +83,23 @@ def column(cond, k):
         chip = f"<span style='color:{color};font-size:12px;font-weight:600'>[{name}]</span> "
         rows.append(line(i, s["sentences"][i], chip, i in c["alerts"]))
     n_al = sum(a < k for a in c["alerts"])
-    return f"<h4>{esc(COND_KO[cond])} · 알림 {n_al}회</h4>" + "".join(rows)
+    head = f"<h4>{esc(COND_KO[cond])} · 알림 {n_al}회"
+    if k == len(s["sentences"]):  # 끝까지 재생했을 때만 정답 여부 표시
+        head += " ✅ 정답" if correct(cond) else " ❌ 오답"
+    return head + "</h4>" + "".join(rows)
+
+
+def correct(cond):
+    """정답 = 지속 이탈은 이탈 구간 안에서 알림, 그 외는 알림 없음."""
+    a = s["conditions"][cond]["alerts"]
+    if not s.get("expected_alert", s["type"] == "sustained_drift"):
+        return not a
+    return any(x >= s["drift_span"][0] for x in a) and not any(x < s["drift_span"][0] for x in a)
+
+
+def req_text(rid):
+    r = next((r for r in s.get("requirements", []) if r.get("id") == rid), None)
+    return f"{rid} ({r['text']})" if r else str(rid)
 
 
 def render(ph, k):
@@ -91,7 +111,15 @@ def render(ph, k):
 
 with tab_demo:
     st.markdown(f"**질문** {esc(s['question'])}")
-    st.caption(f"유형: {TYPE_KO[s['type']]} · 문장 발화 시간은 음절 수 / {data['meta']['config']['sps']}로 추정"
+    sp = s["drift_span"]
+    want = s.get("expected_alert", s["type"] == "sustained_drift")
+    gold = (f"**정답** {TYPE_KO[s['type']]}"
+            + (f" · 이탈 구간 {sp[0] + 1}~{sp[1] + 1}번 문장" if sp else " · 이탈 없음")
+            + f" · **알림이 {'있어야' if want else '없어야'} 함**")
+    (st.warning if want else st.info)(gold)
+    cfg = data["meta"]["config"]
+    st.caption(f"문장 발화 시간은 음절 수 / {cfg['sps']}로 추정 · TOKI 규칙: 유예 {cfg['grace']:g}초, "
+               f"연속 {cfg['n_consec']}구간, 보류={cfg.get('hold_policy', 'skip')}"
                + (" · 노란 배경 = 삽입된 이탈 문장" if show_gold else ""))
     n = len(s["sentences"])
     play = st.button("▶ 재생")
@@ -117,20 +145,34 @@ with tab_demo:
         if not s["conditions"][base]["alerts"]:
             st.caption("알림 없음")
     with r:
-        for a in s["conditions"]["B"]["alerts"]:
-            j = s["conditions"]["B"]["judgments"][a] or {}
-            sent, ev = s["sentences"][a], j.get("evidence") or ""
-            hl = esc(sent).replace(esc(ev), f"<mark>{esc(ev)}</mark>") if ev else esc(sent)
-            st.markdown(f"**{a + 1}번 문장** {hl}  \n연결된 요구사항: {esc(j.get('links_to_requirement_id'))} · "
-                        f"배경 설명: {esc(j.get('is_background'))}", unsafe_allow_html=True)
-        holds = [i + 1 for i, x in enumerate(s["conditions"]["B"]["labels"]) if x == "hold"]
-        if not s["conditions"]["B"]["alerts"]:
+        B = s["conditions"]["B"]
+        ids = ", ".join(q.get("id", "?") for q in s.get("requirements", []))
+        for a in B["alerts"]:
+            chain = alert_chain(B["labels"], s["ends"], a, cfg["grace"], cfg["n_consec"], cfg.get("hold_policy", "skip"))
+            st.markdown(f"**알림 {s['ends'][a]:.0f}초** · {', '.join(f'{i + 1}번' for i in chain)} 문장이 "
+                        f"연속으로 질문 요구사항과 연결되지 않아 알렸어요.")
+            for i in chain:
+                j = B["judgments"][i] or {}
+                ev = j.get("evidence") or ""
+                hl = esc(s["sentences"][i]).replace(esc(ev), f"<mark>{esc(ev)}</mark>") if ev else esc(s["sentences"][i])
+                why = ("판단 보류 (근거가 부족해 세지 않음)" if B["labels"][i] == "hold"
+                       else f"질문이 묻는 {ids} 중 어느 것과도 연결되지 않았어요")
+                st.markdown(f"- **{i + 1}번** {hl}  \n  {why}", unsafe_allow_html=True)
+        if not B["alerts"]:
             st.caption("알림 없음")
+        holds = [i + 1 for i, x in enumerate(B["labels"]) if x == "hold"]
         if holds:
-            st.caption(f"판단 보류 구간: {holds}번 문장 (보류는 알림 판단에서 세지 않음)")
-        with st.expander("요구사항 (질문 분석 결과)"):
+            rule = "연속 카운트를 초기화" if cfg.get("hold_policy") == "reset" else "건너뜀"
+            st.caption(f"판단 보류: {holds}번 문장 (보류는 {rule})")
+        with st.expander(f"요구사항 · {s.get('requirements_source', 'AI 생성')}"):
             for q in s.get("requirements", []):
                 st.markdown(f"- {esc(q.get('id'))}: {esc(q.get('text'))}")
+        with st.expander("문장별 원래 판단 값 (개발자용)"):
+            for i, j in enumerate(B["judgments"]):
+                lab = STATE[B["labels"][i]][0]
+                link = j.get("links_to_requirement_id") if isinstance(j, dict) else None
+                st.markdown(f"- {i + 1}번 [{lab}] " + (f"{esc(req_text(link))}와 연결" if link else "")
+                            + f" · `{esc(json.dumps(j, ensure_ascii=False))}`")
 
 with tab_result:
     md = path.with_name(path.name.replace("replay", "summary").replace(".json", ".md"))
