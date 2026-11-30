@@ -15,7 +15,7 @@
   python llm_experiment_20261130/run.py --limit 6       유형별 2개씩만 실제 호출 (시험 실행)
   python llm_experiment_20261130/run.py                 전체 150개
 """
-import argparse, concurrent.futures as cf, hashlib, json, os, random, re, statistics, sys, threading, time
+import argparse, concurrent.futures as cf, difflib, hashlib, json, os, random, re, statistics, sys, threading, time
 from collections import Counter
 from pathlib import Path
 
@@ -51,12 +51,14 @@ CFG = dict(
     repeats=int(E.get("REPEAT_RUNS", 5)),
     repeat_n=int(E.get("REPEAT_SAMPLE_SIZE", 30)),
     seed=int(E.get("RANDOM_SEED", 42)),
+    hold_policy=E.get("HOLD_POLICY", "reset"),  # reset | skip
     workers=int(E.get("MAX_WORKERS", 8)),
 )
 EVAL = ROOT / E.get("EVAL_PATH", "outputs/synthetic_eval.jsonl")
 RESULTS = ROOT / E.get("RESULTS_DIR", "outputs/experiment")
 CACHE = ROOT / E.get("CACHE_DIR", "outputs/cache")
 STATE = {"temperature_dropped": False}
+REVIEWED = Path(__file__).with_name("requirements_reviewed.json")  # {source_id: [{"id","text"}]} 사람이 검토한 요구사항
 LOCK = threading.Lock()
 
 # ---------------------------------------------------------------- 프롬프트
@@ -197,12 +199,21 @@ def end_times(sents, sps):
     return ends
 
 
+def quoted(ev, sentence):
+    """근거 인용이 원문에 있는가. 조사·띄어쓰기 차이는 허용: 근거 글자의 80% 이상이 원문과 순서대로
+    2글자 이상 연속으로 일치하면 통과 ("회사 보고 체계" vs "회사의 보고 체계")."""
+    ev, s = norm(ev), norm(sentence)
+    if len(ev) < 2:
+        return False
+    blocks = difflib.SequenceMatcher(None, ev, s, autojunk=False).get_matching_blocks()
+    return sum(b.size for b in blocks if b.size >= 2) >= 0.8 * len(ev)
+
+
 def seg_state(o, sentence):
-    """LLM 체크리스트 출력 -> on / off / hold. 근거 인용이 원문에 없으면 보류."""
+    """LLM 체크리스트 출력 -> on / off / hold. 확신 없음, 근거 인용이 원문에 없음, 형식 오류는 보류."""
     if not isinstance(o, dict) or "_parse_error" in o:
         return "hold"
-    ev = norm(o.get("evidence"))
-    if not o.get("confident") or not ev or ev not in norm(sentence):
+    if not o.get("confident") or not quoted(o.get("evidence"), sentence):
         return "hold"
     return "on" if (o.get("links_to_requirement_id") or o.get("is_background")) else "off"
 
@@ -212,29 +223,56 @@ def edge_alerts(flags):
     return [i for i, f in enumerate(flags) if f and (i == 0 or not flags[i - 1])]
 
 
-def policy_alerts(states, ends, grace, n, cooldown, max_alerts):
+def counts(s, end, grace):
+    """연속 카운트에 들어가는 이탈인가: 유예 시간이 지난 뒤 끝난 off 문장만 센다."""
+    return s == "off" and end >= grace
+
+
+def policy_alerts(states, ends, grace, n, cooldown, max_alerts, hold="reset"):
+    """hold="reset": 보류가 나오면 연속 카운트를 0으로 (기본, 오알림 감소 우선)
+       hold="skip" : 보류는 세지도 초기화하지도 않고 건너뜀"""
     alerts, run, last = [], 0, -1e9
     for i, s in enumerate(states):
-        if s == "off":
+        if counts(s, ends[i], grace):
             run += 1
-        elif s == "on":
-            run = 0
-        # hold(판단 보류)는 세지도, 초기화하지도 않는다
-        if run >= n and ends[i] >= grace and ends[i] - last >= cooldown and len(alerts) < max_alerts:
+        elif not (s == "hold" and hold == "skip"):
+            run = 0  # 정상, 유예 안의 이탈, (reset이면) 보류
+        if run >= n and ends[i] - last >= cooldown and len(alerts) < max_alerts:
             alerts.append(i)
             last, run = ends[i], 0
     return alerts
 
 
+def alert_chain(states, ends, i, grace, n, hold="reset"):
+    """알림 i를 만든 연속 이탈 문장 번호들 (skip이면 사이에 낀 보류 문장도 포함)."""
+    out = []
+    for j in range(i, -1, -1):
+        if counts(states[j], ends[j], grace):
+            out.append(j)
+            if sum(states[k] == "off" for k in out) == n:
+                break
+        elif states[j] == "hold" and hold == "skip":
+            out.append(j)
+        else:
+            break
+    return out[::-1]
+
+
 def selftest():
     e = [5, 10, 20, 30, 40, 50, 60]
-    assert policy_alerts(["on", "off", "off", "on", "on", "on", "on"], e, 15, 2, 20, 2) == [2]
-    assert policy_alerts(["off", "off", "on", "on", "on", "on", "on"], e, 15, 2, 20, 2) == []  # 유예 안
-    assert policy_alerts(["on", "off", "hold", "off", "on", "on", "on"], e, 15, 2, 20, 2) == [3]  # 보류는 건너뜀
-    assert policy_alerts(["on", "off", "on", "off", "on", "on", "on"], e, 15, 2, 20, 2) == []  # 연속 아님
-    assert policy_alerts(["off"] * 7, e, 15, 2, 20, 2) == [2, 4]  # 쿨다운, 최대 2회
+    assert policy_alerts(["on", "on", "off", "off", "on", "on", "on"], e, 15, 2, 20, 2) == [3]
+    assert policy_alerts(["on", "off", "off", "on", "on", "on", "on"], e, 15, 2, 20, 2) == []  # 10초 이탈은 유예 안
+    assert policy_alerts(["off", "off", "on", "on", "on", "on", "on"], e, 15, 2, 20, 2) == []
+    st = ["on", "on", "off", "hold", "off", "on", "on"]
+    assert policy_alerts(st, e, 15, 2, 20, 2) == []  # reset: 보류가 연속을 끊음
+    assert policy_alerts(st, e, 15, 2, 20, 2, hold="skip") == [4]
+    assert alert_chain(st, e, 4, 15, 2, hold="skip") == [2, 3, 4]
+    assert policy_alerts(["on", "on", "off", "on", "off", "on", "on"], e, 15, 2, 20, 2) == []  # 연속 아님
+    assert policy_alerts(["off"] * 7, e, 15, 2, 20, 2) == [3, 5]  # 쿨다운, 최대 2회
+    assert alert_chain(["off"] * 7, e, 3, 15, 2) == [2, 3]
     assert policy_alerts(["off"] * 7, e, 15, 1, 0, 9) == [2, 3, 4, 5, 6]
     assert edge_alerts([False, True, True, False, True]) == [1, 4]
+    assert quoted("회사 보고 체계를 통해서", "상사의 행동이 회사의 이익에 반한다면 회사의 보고 체계를 통해서 바로 잡아야")
     assert seg_state({"links_to_requirement_id": None, "is_background": False, "confident": True,
                       "evidence": "직무가 적성"}, "우선 저는 직무가 적성에 맞다고") == "off"
     assert seg_state({"links_to_requirement_id": None, "is_background": False, "confident": True,
@@ -328,7 +366,7 @@ def main():
     samples = []
     for r in pick_samples(rows, a.limit):
         samples.append(dict(source_id=r["source_id"], type=r["type"], question=r["question"], sentences=r["sentences"],
-                            drift_span=r["drift_sentence_span"], ends=end_times(r["sentences"], CFG["sps"])))
+                            drift_span=r["drift_sentence_span"], expected_alert=r["expected_alert"], ends=end_times(r["sentences"], CFG["sps"])))
     rng = random.Random(CFG["seed"])
     per = max(1, CFG["repeat_n"] // len(TYPES))
     rep_ids = {s["source_id"] for t in TYPES
@@ -350,10 +388,14 @@ def main():
     print(f"[계획] 샘플 {len(samples)}개, 문장 {n_sent}개, 반복 측정 {len(rep_ids)}개 x {CFG['repeats']}회, "
           f"예상 호출 약 {est}회 (캐시 적중분 제외)")
 
+    reviewed = json.loads(REVIEWED.read_text(encoding="utf-8")) if REVIEWED.exists() else {}
     pool = cf.ThreadPoolExecutor(CFG["workers"])
     # 1) 질문별 요구사항 (1회, 반복 측정에서도 같은 요구사항을 써서 판단 일관성만 본다)
     for s, rec in zip(samples, pool.map(lambda s: call(CFG["model"], req_msgs(s["question"]), 0, a.mock), samples)):
         s["requirements"] = (rec["out"] or {}).get("requirements") or []
+        s["requirements_source"] = f"AI 생성 ({CFG['model']})"
+        if s["source_id"] in reviewed:
+            s["requirements"], s["requirements_source"] = reviewed[s["source_id"]], "사람 검토"
 
     # 2) 문장별 판단
     jobs = []
@@ -396,7 +438,7 @@ def main():
             return edge_alerts(lab)
         if cond == "A":
             return edge_alerts([x == "off" for x in lab])
-        p = dict(grace=CFG["grace"], n=CFG["n_consec"], cooldown=CFG["cooldown"], max_alerts=CFG["max_alerts"]) | kw
+        p = dict(grace=CFG["grace"], n=CFG["n_consec"], cooldown=CFG["cooldown"], max_alerts=CFG["max_alerts"], hold=CFG["hold_policy"]) | kw
         return policy_alerts(lab, s["ends"], **p)
 
     conds = ["0", "A", "B"] + (["0+"] if CFG["strong"] else [])
@@ -416,10 +458,11 @@ def main():
 
     # B 민감도: 연속 구간 수 x 유예 (같은 LLM 출력, 규칙만 변경)
     sens = {}
-    for n in (1, 2, 3):
-        for g in (0, CFG["grace"]):
-            sens[f"N={n}, 유예={g:g}초"] = metrics(
-                samples, lambda s, n=n, g=g: alerts("B", s, s["conditions"]["B"]["labels"], n=n, grace=g))
+    for h in ("reset", "skip"):
+        for n in (1, 2, 3):
+            for g in (0, CFG["grace"]):
+                sens[f"보류={h}, N={n}, 유예={g:g}초"] = metrics(
+                    samples, lambda s, n=n, g=g, h=h: alerts("B", s, s["conditions"]["B"]["labels"], n=n, grace=g, hold=h))
 
     # 반복 일치율
     cons = {}
@@ -443,8 +486,10 @@ def main():
                 assumptions=["문장 발화 시간 = 한글 음절 수 / SYLLABLES_PER_SEC (AI Hub 중앙값)",
                              "구간 = 합성 데이터의 문장 1개",
                              "조건 0/0+/A는 판단이 이탈로 바뀌는 순간마다 알림(규칙 없음)",
-                             "B의 판단 보류: confident=false, 근거 인용이 원문에 없음, JSON 파싱 실패",
-                             "요구사항 추출은 질문별 1회, 반복 측정에서 재사용"])
+                             "B의 판단 보류: confident=false, 근거 인용이 원문에 없음(조사·띄어쓰기 차이는 허용, 80% 일치), JSON 파싱 실패",
+                             f"B의 보류 처리: HOLD_POLICY={CFG['hold_policy']} (reset=연속 카운트 초기화, skip=건너뜀)",
+                             "B의 유예: 유예 시간 안에 끝난 문장의 이탈 판단은 연속 카운트에 넣지 않음",
+                             "요구사항은 질문별 1회 AI 생성(requirements_reviewed.json에 있으면 사람 검토본 사용), 반복 측정에서 재사용"])
     RESULTS.mkdir(parents=True, exist_ok=True)
     tag = "_mock" if a.mock else ""
     (RESULTS / f"replay{tag}.json").write_text(json.dumps(dict(meta=meta, samples=samples), ensure_ascii=False, indent=1), encoding="utf-8")
