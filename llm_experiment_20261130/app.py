@@ -47,11 +47,20 @@ typ = sb.radio("답변 유형", list(TYPE_KO), format_func=TYPE_KO.get)
 cand = [s for s in data["samples"] if s["type"] == typ]
 if sb.checkbox("범용 LLM만 알림이 뜬 샘플만 (★)"):
     cand = [s for s in cand if showcase(s)] or cand
+def correct(cond, x=None):
+    """정답 = 지속 이탈은 이탈 구간 안에서만 알림, 그 외는 알림 없음."""
+    x = x or s
+    a = x["conditions"][cond]["alerts"]
+    if not x.get("expected_alert", x["type"] == "sustained_drift"):
+        return not a
+    return any(i >= x["drift_span"][0] for i in a) and not any(i < x["drift_span"][0] for i in a)
+
+
 def label(x):
-    """예: '★ 상사가 회사의 이익에 반하는… · 범용 2회 / TOKI 0회'"""
-    q = x["question"][:22] + ("…" if len(x["question"]) > 22 else "")
-    c = x["conditions"]
-    return f"{'★ ' if showcase(x) else ''}{q} · 범용 {len(c['0']['alerts'])}회 / TOKI {len(c['B']['alerts'])}회"
+    """예: '★ 상사가 회사의 이익… 범용✗ TOKI✓'"""
+    q = x["question"][:12] + "…"
+    ok = lambda c: "✓" if correct(c, x) else "✗"
+    return f"{'★ ' if showcase(x) else ''}{q} 범용{ok('0')} TOKI{ok('B')}"
 
 
 sb.caption(f"{len(cand)}개 샘플")
@@ -98,12 +107,6 @@ def column(cond, k):
     return head + "</h4>" + "".join(rows)
 
 
-def correct(cond):
-    """정답 = 지속 이탈은 이탈 구간 안에서 알림, 그 외는 알림 없음."""
-    a = s["conditions"][cond]["alerts"]
-    if not s.get("expected_alert", s["type"] == "sustained_drift"):
-        return not a
-    return any(x >= s["drift_span"][0] for x in a) and not any(x < s["drift_span"][0] for x in a)
 
 
 def req_text(rid):
