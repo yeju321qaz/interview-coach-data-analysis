@@ -22,7 +22,7 @@ st.set_page_config(page_title="TOKI 비교 시연", layout="wide")
 
 
 @st.cache_data
-def load(p):
+def load(p, mtime):  # mtime: 실험을 다시 돌려 파일이 바뀌면 새로 읽는다
     return json.loads(Path(p).read_text(encoding="utf-8"))
 
 
@@ -33,7 +33,7 @@ if not files:
 
 sb = st.sidebar
 path = sb.selectbox("결과 파일", files, format_func=lambda p: p.name)
-data = load(str(path))
+data = load(str(path), path.stat().st_mtime)
 if data["meta"]["mock"]:
     sb.warning("MOCK 결과입니다 (실제 API 판단 아님).")
 
@@ -47,7 +47,16 @@ typ = sb.radio("답변 유형", list(TYPE_KO), format_func=TYPE_KO.get)
 cand = [s for s in data["samples"] if s["type"] == typ]
 if sb.checkbox("범용 LLM만 알림이 뜬 샘플만 (★)"):
     cand = [s for s in cand if showcase(s)] or cand
-s = cand[sb.selectbox("샘플", range(len(cand)), format_func=lambda i: cand[i]["source_id"] + (" ★" if showcase(cand[i]) else ""))]
+def label(x):
+    """예: '★ 상사가 회사의 이익에 반하는… · 범용 2회 / TOKI 0회'"""
+    q = x["question"][:22] + ("…" if len(x["question"]) > 22 else "")
+    c = x["conditions"]
+    return f"{'★ ' if showcase(x) else ''}{q} · 범용 {len(c['0']['alerts'])}회 / TOKI {len(c['B']['alerts'])}회"
+
+
+sb.caption(f"{len(cand)}개 샘플")
+s = cand[sb.selectbox("샘플", range(len(cand)), format_func=lambda i: label(cand[i]))]
+sb.caption(f"ID: {s['source_id']}")
 base = sb.selectbox("왼쪽 비교 대상", [c for c in ("0", "0+") if c in s["conditions"]], format_func=COND_KO.get)
 speed = sb.slider("재생 속도 (배)", 1, 10, 4)
 show_gold = sb.checkbox("정답 이탈 구간 표시", value=True)
