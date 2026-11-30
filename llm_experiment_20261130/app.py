@@ -26,7 +26,7 @@ def load(p, mtime):  # mtime: 실험을 다시 돌려 파일이 바뀌면 새로
     return json.loads(Path(p).read_text(encoding="utf-8"))
 
 
-files = [p for p in (RES / "replay.json", RES / "replay_mock.json") if p.exists()]
+files = sorted(RES.glob("replay_*.json"), key=lambda p: ("mock" in p.name, p.name))  # replay_v1.json, replay_v2.json, ...
 if not files:
     st.error("실험 결과가 없습니다. 먼저 `python llm_experiment_20261130/run.py`를 실행하세요.")
     st.stop()
@@ -34,6 +34,7 @@ if not files:
 sb = st.sidebar
 path = sb.selectbox("결과 파일", files, format_func=lambda p: p.name)
 data = load(str(path), path.stat().st_mtime)
+sb.caption(f"프롬프트 {data['meta'].get('prompt_version', 'v1')}")
 if data["meta"]["mock"]:
     sb.warning("MOCK 결과입니다 (실제 API 판단 아님).")
 
