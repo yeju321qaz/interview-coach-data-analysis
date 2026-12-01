@@ -4,7 +4,7 @@ data/
 # 원본 전사문(질문·답변 텍스트)이 들어 있는 파생 파일: 재배포 금지
 outputs/labels.csv
 outputs/coach_answers.csv
-outputs/synthetic_eval.jsonl
+outputs/synthetic_eval*.jsonl
 **/reproduced/
 **/review/
 phase2_review_stt_20261029/ui_fixture*.*

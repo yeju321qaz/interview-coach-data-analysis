@@ -15,13 +15,16 @@
   python llm_experiment_20261130/run.py --limit 6       유형별 2개씩만 실제 호출 (시험 실행)
   python llm_experiment_20261130/run.py                 전체 150개
 """
-import argparse, concurrent.futures as cf, difflib, hashlib, importlib, json, os, random, re, statistics, sys, threading, time
+import argparse, concurrent.futures as cf, difflib, glob, hashlib, importlib, json, math, os, random, re, statistics, sys, threading, time
 from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # prompts_v*.py
-TYPES = ["normal", "temporary_drift", "sustained_drift"]  # star_missing은 이번 실험에서 제외
+TYPES = ["normal", "temporary_drift", "sustained_drift"]  # star_missing은 v2(STAR)에서 따로 다룸
+# 1M 토큰당 달러 (입력, 캐시된 입력, 출력). shortcut: 서드파티 가격 페이지 기준(OpenAI 공식 미확인), 공식 단가 확인 시 교체
+PRICES = {"gpt-6-luna": (0.10, 0.01, 0.50), "gpt-6.1-sol": (2.00, 0.10, 10.00)}
+EST = dict(in_per_char=0.55, out={"0": 120, "0+": 118, "A": 253, "req": 150})  # 실측 기록이 없을 때 쓰는 추정값 (11/30 호출 3회 실측)
 
 
 def load_env(path):
@@ -54,11 +57,12 @@ CFG = dict(
     seed=int(E.get("RANDOM_SEED", 42)),
     hold_policy=E.get("HOLD_POLICY", "reset"),  # reset | skip
     workers=int(E.get("MAX_WORKERS", 8)),
+    budget=float(E.get("BUDGET_USD", 3.0)),  # 비용 기록이 있는 호출(2026-11-30 이후)의 누적 상한
 )
 EVAL = ROOT / E.get("EVAL_PATH", "outputs/synthetic_eval.jsonl")
 RESULTS = ROOT / E.get("RESULTS_DIR", "outputs/experiment")
 CACHE = ROOT / E.get("CACHE_DIR", "outputs/cache")
-STATE = {"temperature_dropped": False}
+STATE = {"temperature_dropped": False, "spent": None, "new_cost": 0.0}
 REVIEWED = Path(__file__).with_name("requirements_reviewed.json")  # {source_id: [{"id","text"}]} 사람이 검토한 요구사항
 LOCK = threading.Lock()
 
@@ -102,11 +106,35 @@ def openai_json(model, msgs):
             time.sleep(2 ** attempt)
             continue
         try:
-            return json.loads(r.choices[0].message.content)
+            return json.loads(r.choices[0].message.content), usage_of(r)
         except (json.JSONDecodeError, TypeError):
             if attempt >= 2:
-                return {"_parse_error": r.choices[0].message.content}
+                return {"_parse_error": r.choices[0].message.content}, usage_of(r)
     raise RuntimeError(f"{model} 호출이 계속 실패했습니다")
+
+
+def usage_of(r):
+    u = r.usage
+    d = getattr(u, "prompt_tokens_details", None)
+    o = getattr(u, "completion_tokens_details", None)
+    return dict(input=u.prompt_tokens, cached_input=getattr(d, "cached_tokens", 0) or 0, output=u.completion_tokens,
+                reasoning=getattr(o, "reasoning_tokens", 0) or 0)
+
+
+def cost_of(model, u):
+    pi, pc, po = PRICES[model]
+    return ((u["input"] - u["cached_input"]) * pi + u["cached_input"] * pc + u["output"] * po) / 1e6
+
+
+def spent_so_far():
+    """캐시에 기록된 실제 비용 합계 (비용 기록이 없는 11/30 이전 v1 호출 약 $0.8은 제외)."""
+    if STATE["spent"] is None:
+        STATE["spent"] = sum(json.loads(Path(f).read_text(encoding="utf-8")).get("cost", 0) for f in glob.glob(str(CACHE / "*.json")))
+    return STATE["spent"]
+
+
+class BudgetStop(Exception):
+    pass
 
 
 def mock_json(msgs):
@@ -119,7 +147,7 @@ def mock_json(msgs):
     return {"links_to_requirement_id": "R1", "is_background": False, "confident": True, "evidence": last[:10]}
 
 
-def call(model, msgs, run, mock):
+def call(model, msgs, run, mock, kind="?"):
     if mock:
         return {"out": mock_json(msgs), "latency": None, "cached": False}
     key = hashlib.sha256(json.dumps([model, msgs, CFG["temperature"], run], ensure_ascii=False).encode()).hexdigest()
@@ -128,10 +156,16 @@ def call(model, msgs, run, mock):
         rec = json.loads(f.read_text(encoding="utf-8"))
         rec["cached"] = True
         return rec
+    with LOCK:  # 예산 상한: 넘기 전에 멈춘다 (캐시는 남으므로 다시 실행하면 이어서 진행)
+        if spent_so_far() >= CFG["budget"]:
+            raise BudgetStop(f"누적 비용 ${spent_so_far():.3f}가 예산 ${CFG['budget']:.2f}에 도달해 멈췄습니다")
     t0 = time.perf_counter()
-    out = openai_json(model, msgs)
-    rec = {"out": out, "latency": round(time.perf_counter() - t0, 3), "model": model, "run": run,
-           "temperature_dropped": STATE["temperature_dropped"]}
+    out, usage = openai_json(model, msgs)
+    rec = {"out": out, "latency": round(time.perf_counter() - t0, 3), "model": model, "run": run, "kind": kind,
+           "temperature_dropped": STATE["temperature_dropped"], "usage": usage, "cost": cost_of(model, usage)}
+    with LOCK:
+        STATE["spent"] += rec["cost"]
+        STATE["new_cost"] += rec["cost"]
     f.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
     rec["cached"] = False
     return rec
@@ -235,6 +269,10 @@ def selftest():
     assert alert_chain(["off"] * 7, e, 3, 15, 2) == [2, 3]
     assert policy_alerts(["off"] * 7, e, 15, 1, 0, 9) == [2, 3, 4, 5, 6]
     assert edge_alerts([False, True, True, False, True]) == [1, 4]
+    assert cohen_kappa(["on", "off", "on", "off"], ["on", "off", "on", "off"]) == 1.0
+    assert cohen_kappa(["on", "on", "off", "off"], ["on", "off", "on", "off"]) == 0.0
+    assert mcnemar([True, True, False], [False, True, True])[:2] == (1, 1)
+    assert mcnemar([False] * 10, [True] * 10)[2] < 0.01
     assert quoted("회사 보고 체계를 통해서", "상사의 행동이 회사의 이익에 반한다면 회사의 보고 체계를 통해서 바로 잡아야")
     assert seg_state({"links_to_requirement_id": None, "is_background": False, "confident": True,
                       "evidence": "직무가 적성"}, "우선 저는 직무가 적성에 맞다고") == "off"
@@ -285,6 +323,61 @@ def metrics(samples, alerts_of):
     return out
 
 
+def correct(s, alerts):
+    """답변 단위 정답: 알림이 필요한 답변은 이탈 구간 안에서만 알림, 그 외는 알림 없음."""
+    if not s["expected_alert"]:
+        return not alerts
+    ds = s["drift_span"][0]
+    return any(x >= ds for x in alerts) and not any(x < ds for x in alerts)
+
+
+def answer_metrics(samples, alerts_of):
+    by = {t: [correct(s, alerts_of(s)) for s in samples if s["type"] == t] for t in TYPES}
+    tot = hit = 0
+    for s in samples:
+        for x in alerts_of(s):
+            tot += 1
+            hit += s["type"] == "sustained_drift" and x >= s["drift_span"][0]
+    return dict(correct_total=sum(sum(v) for v in by.values()), n=len(samples),
+                correct_by_type={t: f"{sum(v)}/{len(v)}" for t, v in by.items() if v},
+                alert_precision=round(hit / tot, 3) if tot else None, alerts_total=tot)
+
+
+def sentence_prf(samples, flags_of):
+    """문장 단위: 정답 이탈 문장(drift_span 안)을 이탈로 판단했는가. flags_of(s) -> 문장별 이탈 판단(bool)."""
+    tp = fp = fn = 0
+    for s in samples:
+        sp = s["drift_span"]
+        for i, lab in enumerate(flags_of(s)):
+            gold = bool(sp and sp[0] <= i <= sp[1])
+            tp += lab and gold
+            fp += lab and not gold
+            fn += (not lab) and gold
+    P = tp / (tp + fp) if tp + fp else 0
+    Rc = tp / (tp + fn) if tp + fn else 0
+    return dict(precision=round(P, 3), recall=round(Rc, 3), f1=round(2 * P * Rc / (P + Rc), 3) if P + Rc else 0,
+                false_off_sentences=fp)
+
+
+def mcnemar(a, b):
+    """같은 샘플 쌍의 정답 여부 a, b (bool 목록) -> (a만 맞힘, b만 맞힘, 양측 정확 p값)"""
+    x = sum(i and not j for i, j in zip(a, b))
+    y = sum(j and not i for i, j in zip(a, b))
+    n, k = x + y, min(x, y)
+    p = min(1.0, 2 * sum(math.comb(n, i) for i in range(k + 1)) / 2 ** n) if n else 1.0
+    return x, y, p
+
+
+def cohen_kappa(a, b):
+    n = len(a)
+    if not n:
+        return None
+    po = sum(x == y for x, y in zip(a, b)) / n
+    ca, cb = Counter(a), Counter(b)
+    pe = sum(ca[k] * cb[k] for k in set(a) | set(b)) / n / n
+    return round((po - pe) / (1 - pe), 3) if pe < 1 else 1.0
+
+
 def agreement(per_run_labels, per_run_alerts):
     """per_run_labels: [run][sentence], per_run_alerts: [run] -> (문장 일치, 알림 여부 일치)"""
     sent = [len(set(col)) == 1 for col in zip(*per_run_labels)]
@@ -315,6 +408,7 @@ def main():
     ap.add_argument("--limit", type=int, default=0, help="유형별 limit/3개만 사용")
     ap.add_argument("--mock", action="store_true", help="API 없이 흐름만 점검")
     ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--estimate", action="store_true", help="호출하지 않고 캐시에 없는 호출 수와 예상 비용만 출력")
     a = ap.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -331,13 +425,20 @@ def main():
         samples.append(dict(source_id=r["source_id"], type=r["type"], question=r["question"], sentences=r["sentences"],
                             drift_span=r["drift_sentence_span"], expected_alert=r["expected_alert"], ends=end_times(r["sentences"], CFG["sps"])))
     rng = random.Random(CFG["seed"])
-    per = max(1, CFG["repeat_n"] // len(TYPES))
-    rep_ids = {s["source_id"] for t in TYPES
-               for s in rng.sample([x for x in samples if x["type"] == t], min(per, sum(x["type"] == t for x in samples)))}
+    per = CFG["repeat_n"] // len(TYPES)
+    if CFG["repeats"] < 2:
+        rep_ids = set()
+    elif CFG["repeat_n"] == 0:  # 0이면 전체 반복
+        rep_ids = {s["source_id"] for s in samples}
+    else:
+        rep_ids = {s["source_id"] for t in TYPES
+                   for s in rng.sample([x for x in samples if x["type"] == t], min(per, sum(x["type"] == t for x in samples)))}
 
     k = CFG["strong_n"] // len(TYPES)  # 유형별 앞에서 k개 (--limit 시험 실행 캐시 재사용)
     strong_ids = {s["source_id"] for t in TYPES for s in [x for x in samples if x["type"] == t][:k]} if k else {s["source_id"] for s in samples}
 
+    if a.estimate:
+        return estimate(samples, rep_ids, strong_ids)
     if not a.mock:
         if not E.get("OPENAI_API_KEY"):
             sys.exit(".env에 OPENAI_API_KEY를 넣어 주세요.")
@@ -354,7 +455,11 @@ def main():
     reviewed = json.loads(REVIEWED.read_text(encoding="utf-8")) if REVIEWED.exists() else {}
     pool = cf.ThreadPoolExecutor(CFG["workers"])
     # 1) 질문별 요구사항 (1회, 반복 측정에서도 같은 요구사항을 써서 판단 일관성만 본다)
-    for s, rec in zip(samples, pool.map(lambda s: call(CFG["model"], req_msgs(s["question"]), 0, a.mock), samples)):
+    try:
+        req_recs = list(pool.map(lambda s: call(CFG["model"], req_msgs(s["question"]), 0, a.mock, "req"), samples))
+    except BudgetStop as e:
+        sys.exit(f"[예산] {e}")
+    for s, rec in zip(samples, req_recs):
         s["requirements"] = (rec["out"] or {}).get("requirements") or []
         s["requirements_source"] = f"AI 생성 ({CFG['model']})"
         if s["source_id"] in reviewed:
@@ -376,10 +481,15 @@ def main():
         s = samples[si]
         msgs = simple_msgs(s["question"], s["sentences"], i) if cond in ("0", "0+") else \
             check_msgs(s["question"], s["requirements"], s["sentences"], i)
-        return job, call(model, msgs, run, a.mock)
+        return job, call(model, msgs, run, a.mock, cond)
 
     res, latencies, done = {}, {}, 0
-    for job, rec in pool.map(do, jobs):
+    try:
+        out_iter = list(pool.map(do, jobs))
+    except BudgetStop as e:
+        pool.shutdown(cancel_futures=True)
+        sys.exit(f"[예산] {e}. 이번 실행에서 쓴 비용 ${STATE['new_cost']:.3f}")
+    for job, rec in out_iter:
         res[job[0], job[2], job[3], job[4]] = rec
         if rec.get("latency") is not None:
             latencies.setdefault(job[1], []).append(rec["latency"])
@@ -441,6 +551,36 @@ def main():
         cons[c] = dict(sentence_agreement=round(ok / tot, 3) if tot else None,
                        alert_decision_agreement=round(dec / len(rep_ids), 3) if rep_ids else None)
 
+    # 답변 단위 정답·알림 정밀도, 문장 단위 PRF, McNemar
+    ans = {c: answer_metrics(samples, lambda s, c=c: s["conditions"][c]["alerts"]) for c in ["0", "A", "B"]}
+    prf = {"0": sentence_prf(samples, lambda s: s["conditions"]["0"]["labels"]),
+           "A": sentence_prf(samples, lambda s: [x == "off" for x in s["conditions"]["A"]["labels"]])}
+    ok = {c: [correct(s, s["conditions"][c]["alerts"]) for s in samples] for c in ["0", "A", "B"]}
+    tests = {f"{x} vs {y}": dict(zip(("left_only", "right_only", "p"), mcnemar(ok[x], ok[y])))
+             for x, y in [("0", "B"), ("0", "A"), ("A", "B")]}
+    # 2회 실행 일관성 (Cohen's kappa) + v5-a: 두 실행이 다르면 보류
+    kappa, v5a = {}, None
+    if CFG["repeats"] >= 2 and rep_ids:
+        idx = [si for si, s in enumerate(samples) if s["source_id"] in rep_ids]
+        for c in ["0", "A"]:
+            l0 = {si: labels(c, si, 0)[1] for si in idx}
+            l1 = {si: labels(c, si, 1)[1] for si in idx}
+            ac = "B" if c == "A" else c  # A의 알림 여부는 규칙까지 적용한 B 기준
+            kappa[c] = dict(sentence_kappa=cohen_kappa([x for si in idx for x in l0[si]], [x for si in idx for x in l1[si]]),
+                            alert_decision_kappa=cohen_kappa([bool(alerts(ac, samples[si], l0[si])) for si in idx],
+                                                             [bool(alerts(ac, samples[si], l1[si])) for si in idx]),
+                            n_answers=len(idx))
+        if len(idx) == len(samples):
+            for si, s in enumerate(samples):
+                lab = [x if x == y else "hold" for x, y in zip(labels("A", si, 0)[1], labels("A", si, 1)[1])]
+                s["conditions"]["B_v5a"] = dict(labels=lab, alerts=alerts("B", s, lab))
+            v5a = answer_metrics(samples, lambda s: s["conditions"]["B_v5a"]["alerts"])
+            v5a["mcnemar_vs_B"] = dict(zip(("B_only", "v5a_only", "p"), mcnemar(ok["B"], [correct(s, s["conditions"]["B_v5a"]["alerts"]) for s in samples])))
+            v5a["hold_rate"] = round(sum(x == "hold" for s in samples for x in s["conditions"]["B_v5a"]["labels"]) / sum(len(s["sentences"]) for s in samples), 4)
+            summary["B_v5a"] = metrics(samples, lambda s: s["conditions"]["B_v5a"]["alerts"])
+    extra = dict(answer=ans, sentence=prf, mcnemar=tests, kappa=kappa, v5a=v5a,
+                 cost=dict(this_run_usd=round(STATE["new_cost"], 4), recorded_total_usd=0 if a.mock else round(spent_so_far(), 4)))
+
     hold_rate = Counter(x for s in samples for x in s["conditions"]["A"]["labels"])
     meta = dict(config=CFG, prompt_version=PROMPT_VERSION, mock=a.mock, temperature_dropped=STATE["temperature_dropped"], n_samples=len(samples),
                 repeat_ids=sorted(rep_ids), drift_length_distribution=lengths,
@@ -454,13 +594,85 @@ def main():
                              "B의 유예: 유예 시간 안에 끝난 문장의 이탈 판단은 연속 카운트에 넣지 않음",
                              "요구사항은 질문별 1회 AI 생성(requirements_reviewed.json에 있으면 사람 검토본 사용), 반복 측정에서 재사용"])
     RESULTS.mkdir(parents=True, exist_ok=True)
-    tag = f"_{PROMPT_VERSION}" + ("_mock" if a.mock else "")
+    tag = f"_{EVAL.stem}_{PROMPT_VERSION}" + ("_mock" if a.mock else "")
     (RESULTS / f"replay{tag}.json").write_text(json.dumps(dict(meta=meta, samples=samples), ensure_ascii=False, indent=1), encoding="utf-8")
-    (RESULTS / f"summary{tag}.json").write_text(json.dumps(dict(meta=meta, conditions=summary, sensitivity=sens, consistency=cons),
+    (RESULTS / f"summary{tag}.json").write_text(json.dumps(dict(meta=meta, conditions=summary, sensitivity=sens, consistency=cons, extra=extra),
                                                            ensure_ascii=False, indent=1), encoding="utf-8")
-    (RESULTS / f"summary{tag}.md").write_text(report_md(meta, summary, sens, cons), encoding="utf-8")
-    print(report_md(meta, summary, sens, cons))
+    md = report_md(meta, summary, sens, cons) + extra_md(extra)
+    (RESULTS / f"summary{tag}.md").write_text(md, encoding="utf-8")
+    print(md)
     print(f"저장: {RESULTS}")
+
+
+def estimate(samples, rep_ids, strong_ids):
+    """캐시에 없는 호출만 세어 예상 비용을 낸다. 실제 비용 기록이 20건 이상 있는 호출 종류는 그 평균을 쓴다."""
+    real = {}
+    for f in glob.glob(str(CACHE / "*.json")):
+        r = json.loads(Path(f).read_text(encoding="utf-8"))
+        if "cost" in r:
+            real.setdefault(r.get("kind", "?"), []).append(r["cost"])
+
+    def est_cost(kind, model, msgs):
+        if len(real.get(kind, [])) >= 20:
+            return statistics.mean(real[kind])
+        chars = sum(len(m["content"]) for m in msgs)
+        return cost_of(model, dict(input=int(chars * EST["in_per_char"]), cached_input=0, output=EST["out"][kind]))
+
+    def path(model, msgs, run):
+        key = hashlib.sha256(json.dumps([model, msgs, CFG["temperature"], run], ensure_ascii=False).encode()).hexdigest()
+        return CACHE / f"{key}.json"
+
+    def cached(model, msgs, run):
+        return path(model, msgs, run).exists()
+
+    n, usd = Counter(), Counter()
+    fake = [{"id": f"R{i}", "text": "가" * 45} for i in range(1, 4)]  # 요구사항이 아직 없을 때 길이만 흉내
+    for s in samples:
+        m = req_msgs(s["question"])
+        if cached(CFG["model"], m, 0):  # 요구사항이 캐시에 있으면 실제 값으로 기준서 호출 캐시 여부를 본다
+            reqs = (json.loads(path(CFG["model"], m, 0).read_text(encoding="utf-8"))["out"] or {}).get("requirements") or []
+        else:
+            reqs = fake
+            n["req"] += 1
+            usd["req"] += est_cost("req", CFG["model"], m)
+        runs = range(CFG["repeats"]) if s["source_id"] in rep_ids else range(1)
+        for i in range(len(s["sentences"])):
+            for run in runs:
+                for kind, m in (("0", simple_msgs(s["question"], s["sentences"], i)),
+                                ("A", check_msgs(s["question"], reqs, s["sentences"], i))):
+                    if not cached(CFG["model"], m, run):
+                        n[kind] += 1
+                        usd[kind] += est_cost(kind, CFG["model"], m)
+            if CFG["strong"] and s["source_id"] in strong_ids:
+                m = simple_msgs(s["question"], s["sentences"], i)
+                if not cached(CFG["strong"], m, 0):
+                    n["0+"] += 1
+                    usd["0+"] += est_cost("0+", CFG["strong"], m)
+    print(f"[예상] 데이터 {EVAL.name}, 프롬프트 {PROMPT_VERSION}, 반복 {CFG['repeats']}회 x {len(rep_ids)}개")
+    for k in n:
+        print(f"  {k:4s} 새 호출 {n[k]:5d}회  예상 ${usd[k]:.3f}")
+    print(f"  합계 새 호출 {sum(n.values())}회, 예상 ${sum(usd.values()):.3f} (기록된 누적 ${spent_so_far():.3f} / 예산 ${CFG['budget']:.2f})")
+    return dict(calls=dict(n), usd={k: round(v, 4) for k, v in usd.items()})
+
+
+def extra_md(x):
+    L = ["", "## 답변 단위 정답 · 알림 정밀도", "", "| 조건 | 전체 정답 | 유형별 정답 | 알림 정밀도 |", "|---|---|---|---|"]
+    for c, m in x["answer"].items():
+        L.append(f"| {c} | {m['correct_total']}/{m['n']} | {m['correct_by_type']} | {m['alert_precision']} |")
+    L += ["", "## 문장 단위 판단", "", "| 조건 | 정밀도 | 재현율 | F1 | 정상 문장을 이탈로 착각 |", "|---|---|---|---|---|"]
+    L += [f"| {c} | {m['precision']} | {m['recall']} | {m['f1']} | {m['false_off_sentences']} |" for c, m in x["sentence"].items()]
+    L += ["", "## McNemar (답변 단위 정답, 같은 샘플 쌍)", "", "| 비교 | 왼쪽만 맞힘 | 오른쪽만 맞힘 | p |", "|---|---|---|---|"]
+    L += [f"| {k} | {v['left_only']} | {v['right_only']} | {v['p']:.2g} |" for k, v in x["mcnemar"].items()]
+    if x["kappa"]:
+        L += ["", "## 2회 실행 일관성 (Cohen's kappa, 실패선 0.61)", "", "| 조건 | 문장 판단 kappa | 알림 여부 kappa | 답변 수 |", "|---|---|---|---|"]
+        L += [f"| {c} | {v['sentence_kappa']} | {v['alert_decision_kappa']} | {v['n_answers']} |" for c, v in x["kappa"].items()]
+    if x["v5a"]:
+        v = x["v5a"]
+        L += ["", "## v5-a (두 실행이 다르면 보류)", "",
+              f"- 전체 정답 {v['correct_total']}/{v['n']}, 유형별 {v['correct_by_type']}, 알림 정밀도 {v['alert_precision']}, 보류 비율 {v['hold_rate']}",
+              f"- B 대비 McNemar: B만 {v['mcnemar_vs_B']['B_only']}, v5-a만 {v['mcnemar_vs_B']['v5a_only']}, p = {v['mcnemar_vs_B']['p']:.2g}"]
+    L += ["", f"비용: 이번 실행 ${x['cost']['this_run_usd']}, 기록된 누적 ${x['cost']['recorded_total_usd']}"]
+    return "\n".join(L) + "\n"
 
 
 def report_md(meta, summary, sens, cons):

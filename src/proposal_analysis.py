@@ -195,18 +195,23 @@ def analyze_transcripts(df, p):
 
 
 # ---------------------------------------------------------------- E. 합성 평가 세트
-def build_synthetic(df, st, p, n_each=50):
+def build_synthetic(df, st, p, n_each=50, seeds=None, rng=None, exclude_ids=(), exclude_questions=(),
+                    out_name="synthetic_eval.jsonl"):
+    """seeds/rng/exclude_*/out_name을 주지 않으면 기존(개발용) 생성과 같다."""
+    seeds = seeds or {"normal": 1, "sustained_drift": 2, "temporary_drift": 3, "star_missing": 4}
+    rng = rng if rng is not None else RNG
     pool = df[(df["qt_경험/성과"] | df["qt_협업/갈등"]) & (df.n_sent >= 5)]
+    pool = pool[~pool.id.isin(set(exclude_ids)) & ~pool.q_text.isin(set(exclude_questions))]
     others = df[(df["qt_직무/전문성"] | df["qt_시사/사회이슈"]) & ~df["qt_협업/갈등"] & (df.n_sent >= 4)]
     st_idx = st.set_index("id")
     out = []
 
     def pick_other():
-        return sentences(others.a_text.iloc[RNG.integers(len(others))])
+        return sentences(others.a_text.iloc[rng.integers(len(others))])
 
     for kind in ["normal", "sustained_drift", "temporary_drift", "star_missing"]:
         made = 0
-        for _, r in pool.sample(frac=1, random_state={"normal": 1, "sustained_drift": 2, "temporary_drift": 3, "star_missing": 4}[kind]).iterrows():
+        for _, r in pool.sample(frac=1, random_state=seeds[kind]).iterrows():
             ss = sentences(r.a_text)
             if kind == "normal":
                 sents, span = ss, None
@@ -236,10 +241,10 @@ def build_synthetic(df, st, p, n_each=50):
             made += 1
             if made >= n_each:
                 break
-    with open(OUT / "synthetic_eval.jsonl", "w", encoding="utf-8") as f:
+    with open(OUT / out_name, "w", encoding="utf-8") as f:
         for o in out:
             f.write(json.dumps(o, ensure_ascii=False) + "\n")
-    p(f"[E] 합성 평가 세트: {len(out)}개 (유형별 최대 {n_each}개) → outputs/synthetic_eval.jsonl")
+    p(f"[E] 합성 평가 세트: {len(out)}개 (유형별 최대 {n_each}개) → outputs/{out_name}")
     p("  - normal: 원래 답변 그대로 / sustained_drift: 40% 지점부터 직무·시사 질문의 답변으로 바뀜")
     p("  - temporary_drift: 40% 지점에 다른 답변 2문장 삽입 후 원래 답변으로 복귀 / star_missing: 행동·결과 문장 제거")
     p("  - 용도: 녹음 60개를 모으기 전에 언어 모델 프롬프트와 '연속 N구간' 알림 규칙을 텍스트로 먼저 튜닝")
