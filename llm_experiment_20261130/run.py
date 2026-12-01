@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # prompts_v*.py
 TYPES = ["normal", "temporary_drift", "sustained_drift"]  # star_missing은 v2(STAR)에서 따로 다룸
 # 1M 토큰당 달러 (입력, 캐시된 입력, 출력). shortcut: 서드파티 가격 페이지 기준(OpenAI 공식 미확인), 공식 단가 확인 시 교체
 PRICES = {"gpt-6-luna": (0.10, 0.01, 0.50), "gpt-6.1-sol": (2.00, 0.10, 10.00)}
-EST = dict(in_per_char=0.55, out={"0": 120, "0+": 118, "A": 253, "req": 150})  # 실측 기록이 없을 때 쓰는 추정값 (11/30 호출 3회 실측)
+EST = dict(in_per_char=0.55, out={"0": 120, "0+": 118, "A": 253, "req": 150, "qtype": 80})  # 실측 기록이 없을 때 쓰는 추정값 (11/30 호출 3회 실측)
 
 
 def load_env(path):
@@ -36,7 +36,7 @@ def load_env(path):
             continue
         k, v = line.split("=", 1)
         v = v.split("#", 1)[0].strip()
-        if v:  # 빈 값이면 시스템 환경변수를 그대로 둔다
+        if v and k.strip() not in os.environ:  # 실행할 때 준 환경변수가 .env보다 우선 (예: REPEAT_RUNS=1 python run.py)
             os.environ[k.strip()] = v
 
 
@@ -141,6 +141,8 @@ def mock_json(msgs):
     u = msgs[-1]["content"]
     if "requirements" in u and "[요구사항]" not in u:
         return {"requirements": [{"id": "R1", "text": "질문에 답하기"}]}
+    if "question_type" in msgs[0]["content"]:
+        return {"question_type": ["experience"], "star_applicable": True}
     if '"drift"' in u:
         return {"drift": False, "reason": "mock"}
     last = u.split("[지금까지의 답변]\n")[1].split("\n\n")[0].splitlines()[-1].split(". ", 1)[1]
@@ -464,6 +466,15 @@ def main():
         s["requirements_source"] = f"AI 생성 ({CFG['model']})"
         if s["source_id"] in reviewed:
             s["requirements"], s["requirements_source"] = reviewed[s["source_id"]], "사람 검토"
+    if hasattr(P, "qtype_msgs"):  # v2~: 질문 유형·STAR 적용 여부를 따로 받는다 (요구사항은 위 v1 호출 그대로)
+        try:
+            q_recs = list(pool.map(lambda s: call(CFG["model"], P.qtype_msgs(s["question"]), 0, a.mock, "qtype"), samples))
+        except BudgetStop as e:
+            sys.exit(f"[예산] {e}")
+        for s, rec in zip(samples, q_recs):
+            o = rec["out"] if isinstance(rec["out"], dict) else {}
+            s["question_type"] = o.get("question_type")
+            s["check_kw"] = {"star_applicable": o.get("star_applicable") is True}
 
     # 2) 문장별 판단
     jobs = []
@@ -480,7 +491,7 @@ def main():
         cond, model, si, i, run = job
         s = samples[si]
         msgs = simple_msgs(s["question"], s["sentences"], i) if cond in ("0", "0+") else \
-            check_msgs(s["question"], s["requirements"], s["sentences"], i)
+            check_msgs(s["question"], s["requirements"], s["sentences"], i, **s.get("check_kw", {}))
         return job, call(model, msgs, run, a.mock, cond)
 
     res, latencies, done = {}, {}, 0
@@ -558,6 +569,13 @@ def main():
     ok = {c: [correct(s, s["conditions"][c]["alerts"]) for s in samples] for c in ["0", "A", "B"]}
     tests = {f"{x} vs {y}": dict(zip(("left_only", "right_only", "p"), mcnemar(ok[x], ok[y])))
              for x, y in [("0", "B"), ("0", "A"), ("A", "B")]}
+    cmp_v = E.get("COMPARE_VERSION")  # 이전 버전 결과와 같은 샘플 쌍으로 비교 (예: COMPARE_VERSION=v1)
+    prev_path = RESULTS / f"replay_{EVAL.stem}_{cmp_v}.json"
+    if cmp_v and prev_path.exists():
+        pv = {s["source_id"]: s for s in json.loads(prev_path.read_text(encoding="utf-8"))["samples"]}
+        for c in ["A", "B"]:
+            old = [correct(pv[s["source_id"]], pv[s["source_id"]]["conditions"][c]["alerts"]) for s in samples]
+            tests[f"{cmp_v} {c} vs {PROMPT_VERSION} {c}"] = dict(zip(("left_only", "right_only", "p"), mcnemar(old, ok[c])))
     # 2회 실행 일관성 (Cohen's kappa) + v5-a: 두 실행이 다르면 보류
     kappa, v5a = {}, None
     if CFG["repeats"] >= 2 and rep_ids:
@@ -635,11 +653,20 @@ def estimate(samples, rep_ids, strong_ids):
             reqs = fake
             n["req"] += 1
             usd["req"] += est_cost("req", CFG["model"], m)
+        kw = {}
+        if hasattr(P, "qtype_msgs"):
+            m = P.qtype_msgs(s["question"])
+            if cached(CFG["model"], m, 0):
+                kw = {"star_applicable": json.loads(path(CFG["model"], m, 0).read_text(encoding="utf-8"))["out"].get("star_applicable") is True}
+            else:
+                kw = {"star_applicable": True}
+                n["qtype"] += 1
+                usd["qtype"] += est_cost("qtype", CFG["model"], m)
         runs = range(CFG["repeats"]) if s["source_id"] in rep_ids else range(1)
         for i in range(len(s["sentences"])):
             for run in runs:
                 for kind, m in (("0", simple_msgs(s["question"], s["sentences"], i)),
-                                ("A", check_msgs(s["question"], reqs, s["sentences"], i))):
+                                ("A", check_msgs(s["question"], reqs, s["sentences"], i, **kw))):
                     if not cached(CFG["model"], m, run):
                         n[kind] += 1
                         usd[kind] += est_cost(kind, CFG["model"], m)
