@@ -1,0 +1,405 @@
+<title>TOKI 채점판</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500&display=swap">
+<style>
+/* 작업대 레이아웃: 왼쪽 문항 목록, 오른쪽 답변 원문과 채점 폼 */
+:root {
+  --bg: #f6f5f3; --surface: #ffffff; --line: #e3e0dc; --fg: #1d1c1a; --muted: #6d6964;
+  --accent: #e2482d; --accent-soft: #fdeee9; --ok: #1f7a4d; --ok-soft: #e4f3ea; --warn: #a86400; --warn-soft: #fbf0dc;
+  --sel: #1d1c1a; --sel-fg: #ffffff;
+  --font: "IBM Plex Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #171615; --surface: #211f1e; --line: #37342f; --fg: #eeebe6; --muted: #a29d96;
+  --accent: #f26b4f; --accent-soft: #3a211b; --ok: #5cc28d; --ok-soft: #1c3227; --warn: #e3a74a; --warn-soft: #3a2c15;
+  --sel: #eeebe6; --sel-fg: #171615; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #171615; --surface: #211f1e; --line: #37342f; --fg: #eeebe6; --muted: #a29d96;
+  --accent: #f26b4f; --accent-soft: #3a211b; --ok: #5cc28d; --ok-soft: #1c3227; --warn: #e3a74a; --warn-soft: #3a2c15;
+  --sel: #eeebe6; --sel-fg: #171615; color-scheme: dark }
+* { box-sizing: border-box }
+body { background: var(--bg); color: var(--fg); font-family: var(--font); font-size: 15px; line-height: 1.6;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 0 48px }
+.wrap { max-width: 1180px; margin: 0 auto }
+header { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; justify-content: space-between; padding-block: 18px 14px; border-bottom: 1px solid var(--line) }
+.brand { display: flex; align-items: baseline; gap: 10px }
+.brand b { font-size: 19px; letter-spacing: -0.01em }
+.brand b span { color: var(--accent) }
+.brand small { color: var(--muted) }
+.who { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
+.who label { color: var(--muted); font-size: 13px }
+select, textarea, button { font: inherit; color: inherit }
+select { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px }
+nav.tabs { display: flex; gap: 4px; padding-block: 12px; flex-wrap: wrap }
+nav.tabs a { text-decoration: none; color: var(--muted); padding: 6px 14px; border-radius: 999px; font-weight: 500 }
+nav.tabs a[aria-current="page"] { background: var(--sel); color: var(--sel-fg) }
+.banner { padding: 10px 14px; border-radius: 10px; background: var(--warn-soft); color: var(--warn); margin-block: 8px; font-size: 14px }
+.grid { display: grid; grid-template-columns: 240px 1fr; gap: 20px; align-items: start }
+@media (max-width: 820px) { .grid { grid-template-columns: 1fr } }
+.list { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 8px; position: sticky; top: calc(env(safe-area-inset-top, 0px) + 8px); max-height: calc(100vh - 32px); overflow: auto }
+@media (max-width: 820px) { .list { position: static; max-height: none; display: flex; flex-wrap: wrap; gap: 4px } .list h4 { width: 100% } }
+.list h4 { margin: 8px 8px 4px; font-size: 12px; color: var(--muted); font-weight: 500; letter-spacing: .04em }
+.it { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; background: none; border: 0; padding: 6px 8px; border-radius: 8px; cursor: pointer }
+@media (max-width: 820px) { .it { width: auto } }
+.it:hover { background: var(--bg) }
+.it[aria-current="true"] { background: var(--accent-soft) }
+.it .id { font-family: var(--mono); font-size: 13px }
+.it .q { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 }
+@media (max-width: 820px) { .it .q { display: none } }
+.dot { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--muted); flex: none }
+.dot.done { background: var(--ok); border-color: var(--ok) }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 22px; min-width: 0 }
+.eyebrow { font-family: var(--mono); font-size: 12px; color: var(--accent); letter-spacing: .04em }
+h2.qtext { font-size: 19px; line-height: 1.45; margin: 6px 0 16px; text-wrap: balance }
+ol.sents { list-style: none; padding: 0; margin: 0 0 22px; display: grid; gap: 6px }
+ol.sents li { display: grid; grid-template-columns: 30px 1fr; gap: 8px; padding: 6px 8px; border-radius: 8px }
+ol.sents li .n { font-family: var(--mono); font-size: 12px; color: var(--muted); padding-top: 3px }
+ol.sents li.hl { background: var(--accent-soft) }
+.field { border-top: 1px solid var(--line); padding-block: 14px; display: grid; gap: 8px }
+.field > .lbl { font-weight: 600 }
+.field > .lbl small { font-weight: 400; color: var(--muted); margin-left: 6px }
+.seg { display: flex; flex-wrap: wrap; gap: 6px }
+.seg button { background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 5px 14px; cursor: pointer }
+.seg button[aria-pressed="true"] { background: var(--sel); color: var(--sel-fg); border-color: var(--sel) }
+.seg button:disabled { opacity: .4; cursor: not-allowed }
+.star { display: grid; grid-template-columns: 92px 1fr; gap: 6px 12px; align-items: start; padding-block: 8px; border-top: 1px dashed var(--line) }
+.star:first-of-type { border-top: 0 }
+.star .el b { font-family: var(--mono); color: var(--accent); margin-right: 6px }
+.star .el small { color: var(--muted); display: block; font-size: 12px }
+.ev { display: flex; flex-wrap: wrap; gap: 4px; align-items: center }
+.ev span { font-size: 12px; color: var(--muted); margin-right: 4px }
+.ev button { font-family: var(--mono); font-size: 12px; width: 30px; height: 26px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); cursor: pointer }
+.ev button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff }
+@media (max-width: 520px) { .star { grid-template-columns: 1fr } }
+textarea { width: 100%; min-height: 64px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; resize: vertical }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding-top: 12px }
+.btn { border: 0; border-radius: 10px; padding: 9px 18px; font-weight: 600; cursor: pointer; background: var(--accent); color: #fff }
+.btn.ghost { background: transparent; color: var(--fg); border: 1px solid var(--line) }
+.btn:disabled { opacity: .5; cursor: not-allowed }
+.status { color: var(--muted); font-size: 13px }
+.status.err { color: var(--accent) }
+button:focus-visible, a:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+/* 기준표 */
+.guide { display: grid; gap: 18px; max-width: 860px }
+.guide h3 { margin: 0 0 6px; font-size: 16px }
+.guide p { margin: 0; color: var(--muted) }
+.tbl { overflow-x: auto }
+table { border-collapse: collapse; width: 100%; font-size: 14px }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top }
+th { font-size: 12px; color: var(--muted); font-weight: 500 }
+td.num { font-family: var(--mono); font-variant-numeric: tabular-nums }
+.pill { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 999px; background: var(--bg); border: 1px solid var(--line) }
+.pill.ok { background: var(--ok-soft); color: var(--ok); border-color: transparent }
+.pill.bad { background: var(--accent-soft); color: var(--accent); border-color: transparent }
+.pill.warn { background: var(--warn-soft); color: var(--warn); border-color: transparent }
+.kgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px }
+.kbox { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--surface) }
+.kbox .k { font-family: var(--mono); font-size: 22px; font-variant-numeric: tabular-nums }
+.kbox small { color: var(--muted); display: block }
+.dis { border: 1px solid var(--line); border-radius: 12px; padding: 14px; display: grid; gap: 10px; background: var(--surface) }
+.dis details summary { cursor: pointer; color: var(--muted); font-size: 13px }
+.cmp { display: grid; grid-template-columns: 90px 1fr 1fr 1.4fr; gap: 6px 10px; align-items: center; font-size: 14px }
+.cmp .h { font-size: 12px; color: var(--muted) }
+@media (max-width: 620px) { .cmp { grid-template-columns: 70px 1fr 1fr; } .cmp .final { grid-column: 1 / -1 } }
+section > h3 { font-size: 16px; margin: 24px 0 10px }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important } }
+</style>
+
+<div class="wrap">
+  <header>
+    <div class="brand"><b><span>TOKI</span> 채점판</b><small>STAR · 질문 관련성 정답지 만들기</small></div>
+    <div class="who">
+      <label for="rater">채점자</label>
+      <select id="rater"><option value="">이름을 고르세요</option></select>
+    </div>
+  </header>
+  <nav class="tabs" aria-label="화면">
+    <a href="#label" data-v="label">채점하기</a>
+    <a href="#guide" data-v="guide">채점 기준표</a>
+    <a href="#results" data-v="results">결과 · 불일치 조정</a>
+  </nav>
+  <div id="dbBanner" class="banner" hidden>저장소에 연결하는 중이에요. 10초 넘게 이 문구가 보이면 claude.ai에 로그인했는지, 이 페이지의 편집(참여) 권한을 받았는지 확인해 주세요.</div>
+
+  <main id="v-label" hidden>
+    <div id="pickFirst" class="banner" hidden>위에서 본인 이름을 먼저 골라 주세요. 짝과 담당 문항이 자동으로 정해져요.</div>
+    <div class="grid" id="labelGrid" hidden>
+      <aside class="list" id="itemList" aria-label="문항 목록"></aside>
+      <article class="card" id="itemCard"></article>
+    </div>
+  </main>
+
+  <main id="v-guide" hidden>
+    <div class="guide">
+      <div><h3>진행 순서</h3>
+        <p>① 다 같이 연습 문항 P1~P5를 각자 채점한 뒤 결과 탭에서 비교하고, 기준을 맞춰요. ② 본 문항은 짝과 상의하지 말고 각자 채점해요. ③ 둘 다 끝나면 결과 탭에서 의견이 다른 칸만 같이 보고 최종 답을 정해요.</p></div>
+      <div class="tbl"><table>
+        <thead><tr><th>짝</th><th>담당 문항</th></tr></thead>
+        <tbody id="pairTable"></tbody>
+      </table></div>
+      <div><h3>1. STAR 적용 질문인가?</h3>
+        <p>지원자가 <b>직접 겪은 경험</b>을 묻는 질문(경험·성과, 협업·갈등)이면 <b>적용</b>. 지원동기, 상황 가정("만약 ~라면"), 직무 지식, 시사 질문은 <b>비적용</b>이고 STAR 칸은 비워 둬요.</p></div>
+      <div><h3>2. 질문 관련성 (답변 전체 기준)</h3>
+        <div class="tbl"><table>
+          <thead><tr><th>값</th><th>이럴 때</th><th>주의</th></tr></thead>
+          <tbody>
+            <tr><td>정상</td><td>처음부터 끝까지 질문이 묻는 내용과 연결됨</td><td>배경 설명, 질문 되풀이는 이탈이 아님</td></tr>
+            <tr><td>일시 이탈 후 복귀</td><td>관련 없는 이야기가 1~2문장 나왔다가 다시 질문으로 돌아옴</td><td>이탈 시작 문장 번호를 적어요</td></tr>
+            <tr><td>지속 이탈</td><td>어느 시점부터 질문과 다른 이야기가 끝까지 또는 3문장 이상 이어짐</td><td>예: 갈등 해결을 묻는데 기술 성과만 설명</td></tr>
+          </tbody></table></div></div>
+      <div><h3>3. STAR 요소 (원문에 근거가 있는가)</h3>
+        <div class="tbl"><table>
+          <thead><tr><th>요소</th><th>확인됨으로 보는 경우</th><th>확인됨이 아닌 경우</th></tr></thead>
+          <tbody>
+            <tr><td><b>S</b> 상황</td><td>언제·어디서·어떤 문제였는지 구체적으로 나옴</td><td>"평소에 저는~" 같은 일반론만 있음</td></tr>
+            <tr><td><b>T</b> 과제</td><td><b>본인이</b> 맡은 역할이나 해결해야 했던 일</td><td>팀 전체 목표만 있고 본인 몫이 없음</td></tr>
+            <tr><td><b>A</b> 행동</td><td><b>본인이 실제로 한</b> 행동</td><td>"팀장님이 ~했다"(주체가 남), "~하려고 했다"(계획만)</td></tr>
+            <tr><td><b>R</b> 결과</td><td>행동 이후 달라진 점(수치, 관계, 일정 등)</td><td>"열심히 했습니다"처럼 변화가 없음, 느낀 점만 있음</td></tr>
+          </tbody></table></div>
+        <p style="margin-top:8px">값은 <b>확인됨</b>(근거가 분명함) · <b>불분명</b>(관련 말은 있는데 애매함) · <b>미확인</b>(근거 없음). 확인됨이면 근거 문장 번호를 꼭 눌러 표시하고, 불분명이면 떠오르는 문장이 있을 때만 고른 뒤 애매한 이유를 메모에 적어요.</p></div>
+      <div><h3>헷갈리면</h3>
+        <p>판단이 애매하면 <b>불분명</b>을 고르고 메모에 이유를 적어 주세요. 연습 문항에서 갈린 사례는 이 기준표에 규칙으로 추가해요.</p></div>
+    </div>
+  </main>
+
+  <main id="v-results" hidden>
+    <div class="banner">본인 채점을 다 끝낸 뒤에 보세요. 짝의 답을 먼저 보면 일치도가 부풀려져요.</div>
+    <section><h3>진행 상황</h3><div class="tbl"><table><thead><tr><th>채점자</th><th>연습</th><th>본 문항</th></tr></thead><tbody id="progress"></tbody></table></div></section>
+    <section><h3>채점자 간 일치도 (Cohen's κ, 조정 전 원래 채점 기준)</h3>
+      <p class="status">두 사람이 모두 채점한 본 문항만 계산해요. 0.61 이상이면 상당한 일치(보고서 목표)예요.</p>
+      <div class="kgrid" id="kappa"></div></section>
+    <section><h3>불일치 조정</h3>
+      <div class="seg" id="disFilter" style="margin-bottom:10px">
+        <button data-f="open" aria-pressed="true">조정할 문항</button>
+        <button data-f="all" aria-pressed="false">전체</button>
+        <button data-f="practice" aria-pressed="false">연습 문항 비교</button>
+      </div>
+      <div id="disList" style="display:grid;gap:12px"></div></section>
+    <section><h3>최종 정답지</h3>
+      <p class="status" id="goldStatus"></p>
+      <div class="actions"><button class="btn" id="dlCsv">정답지 CSV 내려받기</button><span class="status" id="dlMsg"></span></div></section>
+  </main>
+</div>
+
+<script>
+const ITEMS = /*ITEMS*/[];
+const RATERS = ["예주", "리현", "소영", "주원"];
+const RID = { "예주": "yeju", "리현": "rihyun", "소영": "soyoung", "주원": "juwon" }; // 저장소 경로는 영문만
+const PAIRS = [{ name: "A조", raters: ["예주", "리현"], from: 1, to: 20 }, { name: "B조", raters: ["소영", "주원"], from: 21, to: 40 }];
+const STAR = [["S", "상황", "Situation"], ["T", "과제", "Task"], ["A", "행동", "Action"], ["R", "결과", "Result"]];
+const REL = [["normal", "정상"], ["temporary", "일시 이탈 후 복귀"], ["sustained", "지속 이탈"]];
+const ST = [["confirmed", "확인됨"], ["unclear", "불분명"], ["missing", "미확인"]];
+const APP = [["yes", "적용"], ["no", "비적용"]];
+const NAME = Object.fromEntries([...REL, ...ST, ...APP, ["na", "해당 없음"]]);
+const byId = Object.fromEntries(ITEMS.map(x => [x.id, x]));
+const num = id => +id.slice(1);
+const pairOf = r => PAIRS.find(p => p.raters.includes(r));
+const mainOf = p => ITEMS.filter(x => !x.practice && num(x.id) >= p.from && num(x.id) <= p.to);
+const practice = ITEMS.filter(x => x.practice);
+const $ = s => document.querySelector(s);
+const el = (tag, attrs = {}, ...kids) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(attrs)) { if (k === "class") e.className = v; else if (k.startsWith("on")) e.addEventListener(k.slice(2), v); else if (v !== false && v != null) e.setAttribute(k, v === true ? "" : v) } for (const c of kids.flat()) if (c != null) e.append(c); return e };
+const store = { get(k) { try { return localStorage.getItem(k) } catch { return null } }, set(k, v) { try { localStorage.setItem(k, v) } catch {} } };
+
+let loaded = false, db = null, labels = {}, gold = {}, rater = store.get("toki.rater") || "", current = null, draft = null, disFilter = "open";
+
+// ---------- 공통 ----------
+RATERS.forEach(r => $("#rater").append(el("option", { value: r }, r)));
+$("#rater").value = rater;
+$("#rater").addEventListener("change", e => { rater = e.target.value; store.set("toki.rater", rater); current = null; render() });
+PAIRS.forEach(p => $("#pairTable").append(el("tr", {}, el("td", {}, `${p.name} (${p.raters.join(" · ")})`), el("td", {}, `연습 P1~P5 + 본 문항 T${String(p.from).padStart(2, "0")}~T${p.to}`))));
+const view = () => ({ label: 1, guide: 1, results: 1 })[location.hash.slice(1)] ? location.hash.slice(1) : "label";
+addEventListener("hashchange", render);
+const labelOf = (r, id) => labels[`${RID[r]}__${id}`];
+
+// ---------- 저장소 ----------
+const dbTimer = setTimeout(() => { if (!db) $("#dbBanner").hidden = false }, 10000);
+$("#dbBanner").hidden = true;
+(async () => {
+  db = await window.claude?.use?.("db") ?? null;
+  if (!db) { clearTimeout(dbTimer); $("#dbBanner").textContent = "저장소를 쓸 수 없어요. claude.ai에 로그인한 상태로 이 링크를 열고, 페이지 주인에게 참여 권한을 받았는지 확인해 주세요."; $("#dbBanner").hidden = false; return }
+  const fail = e => { $("#dbBanner").textContent = "저장소 연결 오류: " + (e?.message || e?.code || "알 수 없음"); $("#dbBanner").hidden = false };
+  db.collection("labels").onSnapshot(s => { clearTimeout(dbTimer); $("#dbBanner").hidden = true; labels = Object.fromEntries(s.docs.map(d => [d.id, d.data()])); if (!loaded) { loaded = true; current = null; render() } else render(true) }, fail);
+  db.collection("gold").onSnapshot(s => { gold = Object.fromEntries(s.docs.map(d => [d.id, d.data()])); if (view() === "results") renderResults() }, fail);
+})();
+
+// ---------- 채점 화면 ----------
+function myItems() { const p = pairOf(rater); return p ? [...practice, ...mainOf(p)] : [] }
+function emptyDraft() { return { applicable: null, relevance: null, drift_start: null, memo: "", ...Object.fromEntries(STAR.flatMap(([k]) => [[k, null], ["ev_" + k, []]])) } }
+function loadDraft(id) { const s = labelOf(rater, id); draft = s ? JSON.parse(JSON.stringify(s)) : emptyDraft(); STAR.forEach(([k]) => draft["ev_" + k] ||= []) }
+
+function renderList() {
+  const box = $("#itemList"); box.replaceChildren();
+  const groups = [["연습 문항", practice], [`본 문항 (${pairOf(rater).name})`, mainOf(pairOf(rater))]];
+  for (const [title, arr] of groups) {
+    const done = arr.filter(x => labelOf(rater, x.id)).length;
+    box.append(el("h4", {}, `${title} · ${done}/${arr.length}`));
+    arr.forEach(x => box.append(el("button", { class: "it", "aria-current": String(x.id === current), onclick: () => { current = x.id; loadDraft(x.id); render() } },
+      el("span", { class: "dot" + (labelOf(rater, x.id) ? " done" : ""), "aria-label": labelOf(rater, x.id) ? "완료" : "미완료" }), el("span", { class: "id" }, x.id), el("span", { class: "q" }, x.question))));
+  }
+}
+
+function segBtns(opts, val, onPick, disabled) {
+  return el("div", { class: "seg" }, opts.map(([v, t]) => el("button", { type: "button", "aria-pressed": String(val === v), disabled: !!disabled, onclick: () => onPick(v) }, t)));
+}
+
+function renderCard() {
+  const x = byId[current], d = draft, card = $("#itemCard"), n = x.sentences.length;
+  const evAll = new Set([...STAR.flatMap(([k]) => d["ev_" + k] || [])]);
+  const reRender = () => renderCard();
+  const noStar = d.applicable === "no";
+  card.replaceChildren(
+    el("div", { class: "eyebrow" }, `${x.id}${x.practice ? " · 연습" : ""}`),
+    el("h2", { class: "qtext" }, x.question),
+    el("ol", { class: "sents" }, x.sentences.map((s, i) => el("li", { class: evAll.has(i + 1) || (d.drift_start === i + 1) ? "hl" : "" }, el("span", { class: "n" }, i + 1), el("span", {}, s)))),
+    el("div", { class: "field" }, el("div", { class: "lbl" }, "1. STAR 적용 질문인가?", el("small", {}, "경험을 묻는 질문이면 적용")),
+      segBtns(APP, d.applicable, v => { d.applicable = v; if (v === "no") STAR.forEach(([k]) => { d[k] = null; d["ev_" + k] = [] }); reRender() })),
+    el("div", { class: "field" }, el("div", { class: "lbl" }, "2. 질문 관련성", el("small", {}, "답변 전체 기준")),
+      segBtns(REL, d.relevance, v => { d.relevance = v; if (v === "normal") d.drift_start = null; reRender() }),
+      d.relevance && d.relevance !== "normal" ? el("div", { class: "ev" }, el("span", {}, "이탈 시작 문장"),
+        Array.from({ length: n }, (_, i) => el("button", { type: "button", "aria-pressed": String(d.drift_start === i + 1), "aria-label": `${i + 1}번 문장`, onclick: () => { d.drift_start = i + 1; reRender() } }, i + 1))) : null),
+    el("div", { class: "field" }, el("div", { class: "lbl" }, "3. STAR 요소", el("small", {}, noStar ? "비적용 질문이라 건너뛰어요" : "확인됨이면 근거 문장 필수, 불분명이면 선택(이유는 메모에)")),
+      STAR.map(([k, ko, en]) => el("div", { class: "star" },
+        el("div", { class: "el" }, el("b", {}, k), ko, el("small", {}, en)),
+        el("div", { style: "display:grid;gap:6px" },
+          segBtns(ST, d[k], v => { d[k] = v; if (v === "missing") d["ev_" + k] = []; reRender() }, noStar || !d.applicable),
+          d[k] && d[k] !== "missing" ? el("div", { class: "ev" }, el("span", {}, "근거"),
+            Array.from({ length: n }, (_, i) => { const on = d["ev_" + k].includes(i + 1); return el("button", { type: "button", "aria-pressed": String(on), "aria-label": `${k} 근거 ${i + 1}번 문장`, onclick: () => { d["ev_" + k] = on ? d["ev_" + k].filter(v => v !== i + 1) : [...d["ev_" + k], i + 1].sort((a, b) => a - b); reRender() } }, i + 1) })) : null)))),
+    el("div", { class: "field" }, el("label", { class: "lbl", for: "memo" }, "메모", el("small", {}, "애매했던 이유, 기준표에 추가할 규칙")),
+      Object.assign(el("textarea", { id: "memo" }), { value: d.memo || "", oninput: e => d.memo = e.target.value })),
+    el("div", { class: "actions" },
+      el("button", { class: "btn", id: "saveBtn", onclick: () => save(true) }, "저장하고 다음 문항"),
+      el("button", { class: "btn ghost", onclick: () => save(false) }, "저장"),
+      el("span", { class: "status", id: "saveMsg" }, labelOf(rater, x.id) ? "저장된 채점이 있어요. 고치면 덮어써요." : ""))
+  );
+}
+
+function missingFields(d) {
+  const m = [];
+  if (!d.applicable) m.push("STAR 적용 여부");
+  if (!d.relevance) m.push("질문 관련성");
+  if (d.relevance && d.relevance !== "normal" && !d.drift_start) m.push("이탈 시작 문장");
+  if (d.applicable === "yes") STAR.forEach(([k]) => { if (!d[k]) m.push(k); else if (d[k] === "confirmed" && !d["ev_" + k].length) m.push(k + " 근거 문장") });
+  return m;
+}
+
+async function save(next) {
+  const msg = $("#saveMsg"), m = missingFields(draft);
+  if (m.length) { msg.className = "status err"; msg.textContent = "아직 비어 있어요: " + m.join(", "); return }
+  if (!db) { msg.className = "status err"; msg.textContent = "저장소에 연결되지 않아 저장할 수 없어요."; return }
+  const id = current, data = { ...draft, rater, item: id, updatedAt: new Date().toISOString() };
+  STAR.forEach(([k]) => { if (draft.applicable === "no") { data[k] = "na"; data["ev_" + k] = [] } });
+  msg.className = "status"; msg.textContent = "저장 중…";
+  try {
+    await db.doc(`labels/${RID[rater]}__${id}`).set(data);
+    labels[`${RID[rater]}__${id}`] = data;
+    if (next) { const arr = myItems(), i = arr.findIndex(x => x.id === id); const nx = arr.slice(i + 1).find(x => !labelOf(rater, x.id)) || arr.find(x => !labelOf(rater, x.id)); if (nx) { current = nx.id; loadDraft(nx.id) } render(); scrollTo({ top: 0 }) }
+    else { render(); $("#saveMsg").textContent = "저장했어요." }
+  } catch (e) { msg.className = "status err"; msg.textContent = "저장하지 못했어요: " + (e?.message || e?.code) + ". 권한이 있는지 확인해 주세요." }
+}
+
+function renderLabel(fromSnapshot) {
+  const has = !!pairOf(rater);
+  $("#pickFirst").hidden = has; $("#labelGrid").hidden = !has;
+  if (!has) return;
+  if (!current) { const arr = myItems(); current = (arr.find(x => !labelOf(rater, x.id)) || arr[0]).id; loadDraft(current) }
+  renderList();
+  if (!fromSnapshot || !$("#itemCard").childElementCount) renderCard(); // 다른 사람이 저장해도 작성 중인 폼은 유지
+}
+
+// ---------- 결과 화면 ----------
+const FIELDS = [["applicable", "STAR 적용"], ["relevance", "질문 관련성"], ...STAR.map(([k, ko]) => [k, `${k} ${ko}`])];
+function kappa(pairs) {
+  if (!pairs.length) return null;
+  const cats = [...new Set(pairs.flat())], N = pairs.length;
+  const po = pairs.filter(([a, b]) => a === b).length / N;
+  const pe = cats.reduce((s, c) => s + (pairs.filter(p => p[0] === c).length / N) * (pairs.filter(p => p[1] === c).length / N), 0);
+  return { k: pe === 1 ? 1 : (po - pe) / (1 - pe), po, n: N };
+}
+function bothDone(items) {
+  const out = [];
+  for (const p of PAIRS) for (const x of items(p)) { const a = labelOf(p.raters[0], x.id), b = labelOf(p.raters[1], x.id); if (a && b) out.push({ x, p, a, b }) }
+  return out;
+}
+const finalVal = (x, f, a, b) => a[f] === b[f] ? a[f] : (gold[x.id]?.[f] ?? null);
+
+function renderResults() {
+  const prog = $("#progress"); prog.replaceChildren();
+  RATERS.forEach(r => { const p = pairOf(r); const pd = practice.filter(x => labelOf(r, x.id)).length, md = mainOf(p).filter(x => labelOf(r, x.id)).length;
+    prog.append(el("tr", {}, el("td", {}, `${r} (${p.name})`), el("td", { class: "num" }, `${pd}/${practice.length}`), el("td", { class: "num" }, `${md}/20`))) });
+
+  const done = bothDone(mainOf);
+  const kb = $("#kappa"); kb.replaceChildren();
+  FIELDS.forEach(([f, t]) => { const r = kappa(done.map(({ a, b }) => [a[f], b[f]]));
+    kb.append(el("div", { class: "kbox" }, el("small", {}, t), el("div", { class: "k" }, r ? r.k.toFixed(2) : "–"), el("small", {}, r ? `일치 ${(r.po * 100).toFixed(0)}% · ${r.n}문항` : "아직 계산할 문항이 없어요"))) });
+
+  document.querySelectorAll("#disFilter button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.f === disFilter)));
+  const list = $("#disList"); list.replaceChildren();
+  const rows = disFilter === "practice"
+    ? practice.map(x => ({ x, ls: RATERS.map(r => [r, labelOf(r, x.id)]).filter(([, l]) => l) }))
+    : done.filter(({ x, a, b }) => disFilter === "all" || FIELDS.some(([f]) => a[f] !== b[f] && !gold[x.id]?.[f]));
+  if (!rows.length) list.append(el("p", { class: "status" }, disFilter === "practice" ? "아직 연습 문항 채점이 없어요." : disFilter === "open" ? "조정할 문항이 없어요. 두 사람이 모두 채점한 문항 중 의견이 다른 칸이 생기면 여기에 떠요." : "두 사람이 모두 채점한 문항이 아직 없어요."));
+  rows.forEach(row => list.append(disFilter === "practice" ? practiceCard(row) : disCard(row)));
+
+  const total = 40, all = bothDone(mainOf);
+  const resolved = all.filter(({ x, a, b }) => FIELDS.every(([f]) => finalVal(x, f, a, b) != null)).length;
+  $("#goldStatus").textContent = `본 문항 ${total}개 중 두 사람 모두 채점 ${all.length}개, 최종 답 확정 ${resolved}개`;
+}
+
+function sentBlock(x) { return el("details", {}, el("summary", {}, "답변 원문 보기"), el("ol", { class: "sents" }, x.sentences.map((s, i) => el("li", {}, el("span", { class: "n" }, i + 1), el("span", {}, s))))) }
+const showVal = (l, f) => { if (!l) return "–"; let v = NAME[l[f]] || "–"; if (f === "relevance" && l.drift_start) v += ` (${l.drift_start}번~)`; if (STAR.some(([k]) => k === f) && l["ev_" + f]?.length) v += ` [${l["ev_" + f].join(",")}]`; return v };
+
+function disCard({ x, p, a, b }) {
+  const opts = f => f === "applicable" ? APP : f === "relevance" ? REL : [...ST, ["na", "해당 없음"]];
+  const grid = el("div", { class: "cmp" }, el("span", { class: "h" }, "항목"), el("span", { class: "h" }, p.raters[0]), el("span", { class: "h" }, p.raters[1]), el("span", { class: "h final" }, "최종"));
+  FIELDS.forEach(([f, t]) => {
+    const same = a[f] === b[f];
+    grid.append(el("span", {}, t), el("span", {}, showVal(a, f)), el("span", {}, showVal(b, f)),
+      el("span", { class: "final" }, same ? el("span", { class: "pill ok" }, "일치: " + NAME[a[f]])
+        : el("select", { "aria-label": `${x.id} ${t} 최종 답`, onchange: e => setGold(x.id, f, e.target.value) },
+          el("option", { value: "" }, "의논 후 고르기"), opts(f).map(([v, tt]) => el("option", { value: v, selected: gold[x.id]?.[f] === v }, tt)))));
+  });
+  const memos = [a, b].filter(l => l.memo).map(l => el("div", { class: "status" }, `${l.rater} 메모: ${l.memo}`));
+  return el("div", { class: "dis" }, el("div", {}, el("span", { class: "eyebrow" }, x.id + " · " + p.name), el("div", { style: "font-weight:600" }, x.question)), grid, memos, sentBlock(x));
+}
+
+function practiceCard({ x, ls }) {
+  const grid = el("div", { class: "cmp", style: `grid-template-columns: 90px repeat(${Math.max(ls.length, 1)}, 1fr)` }, el("span", { class: "h" }, "항목"), ls.map(([r]) => el("span", { class: "h" }, r)));
+  FIELDS.forEach(([f, t]) => { const vals = ls.map(([, l]) => l[f]); const agree = new Set(vals).size <= 1;
+    grid.append(el("span", {}, t), ls.map(([, l]) => el("span", { class: agree ? "" : "pill warn" }, showVal(l, f)))) });
+  return el("div", { class: "dis" }, el("div", {}, el("span", { class: "eyebrow" }, x.id + " · 연습"), el("div", { style: "font-weight:600" }, x.question)), grid,
+    ls.filter(([, l]) => l.memo).map(([r, l]) => el("div", { class: "status" }, `${r} 메모: ${l.memo}`)), sentBlock(x));
+}
+
+async function setGold(id, f, v) {
+  if (!db) return;
+  const data = { ...(gold[id] || {}), item: id, [f]: v || null, updatedAt: new Date().toISOString() };
+  gold[id] = data;
+  try { await db.doc(`gold/${id}`).set(data) } catch (e) { $("#goldStatus").textContent = "최종 답을 저장하지 못했어요: " + (e?.message || e?.code) }
+}
+$("#disFilter").addEventListener("click", e => { const f = e.target.closest("button")?.dataset.f; if (f) { disFilter = f; renderResults() } });
+
+$("#dlCsv").addEventListener("click", async () => {
+  const msg = $("#dlMsg");
+  const head = ["item", "pair", "rater1", "rater2", ...FIELDS.flatMap(([f]) => [f + "_r1", f + "_r2", f + "_final"]), "drift_start_r1", "drift_start_r2", ...STAR.flatMap(([k]) => ["ev_" + k + "_r1", "ev_" + k + "_r2"])];
+  const q = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const lines = [head.join(",")];
+  bothDone(mainOf).forEach(({ x, p, a, b }) => lines.push([x.id, p.name, ...p.raters, ...FIELDS.flatMap(([f]) => [a[f], b[f], finalVal(x, f, a, b)]), a.drift_start, b.drift_start, ...STAR.flatMap(([k]) => [(a["ev_" + k] || []).join(" "), (b["ev_" + k] || []).join(" ")])].map(q).join(",")));
+  try {
+    const dl = await window.claude?.use?.("downloads");
+    if (!dl) throw { message: "이 화면에서는 내려받기를 쓸 수 없어요" };
+    await dl.save({ filename: "toki_star_gold.csv", data: "﻿" + lines.join("\n") });
+    msg.textContent = "내려받기를 요청했어요.";
+  } catch (e) { msg.textContent = e?.code === "declined" ? "내려받기를 취소했어요." : "내려받지 못했어요: " + (e?.message || e?.code) }
+});
+
+// ---------- 화면 전환 ----------
+function render(fromSnapshot) {
+  const v = view();
+  ["label", "guide", "results"].forEach(k => $("#v-" + k).hidden = k !== v);
+  document.querySelectorAll("nav.tabs a").forEach(a => a.setAttribute("aria-current", a.dataset.v === v ? "page" : "false"));
+  if (v === "label") renderLabel(fromSnapshot);
+  if (v === "results") renderResults();
+}
+render();
+</script>

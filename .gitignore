@@ -39,3 +39,7 @@ phase2_review_stt_20261029/stt/manifest12.csv
 .env
 outputs/experiment/
 outputs/cache/
+
+# 라벨링 도구: AI Hub 원문이 들어간 문항·채점 화면 (make_items*.py, build.py로 다시 생성)
+star_labeling/items*.json
+star_labeling/labeler*.html
