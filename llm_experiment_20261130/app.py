@@ -16,7 +16,8 @@ from run import alert_chain  # noqa: E402  실험과 같은 규칙 함수로 근
 RES = Path(__file__).resolve().parent.parent / "outputs" / "experiment"
 TYPE_KO = {"normal": "정상 답변", "temporary_drift": "잠깐 샜다 돌아옴", "sustained_drift": "계속 샘"}
 COND_KO = {"0": "범용 LLM (같은 모델, 단순 프롬프트)", "0+": "범용 LLM (더 큰 모델 Sol)", "B": "TOKI (기준서 + 서버 규칙)"}
-STATE = {"on": ("정상", "#1a7f37"), "off": ("이탈", "#cf222e"), "hold": ("판단 보류", "#6e7781")}
+STATE = {"on": ("정상", "#1a7f37"), "off": ("이탈", "#cf222e"), "hold": ("판단 보류", "#6e7781"),
+         "incomplete": ("미완성", "#9a6700")}
 
 st.set_page_config(page_title="TOKI 비교 시연", layout="wide")
 

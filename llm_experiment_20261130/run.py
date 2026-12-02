@@ -212,6 +212,8 @@ def seg_state(o, sentence):
     """LLM 체크리스트 출력 -> on / off / hold. 확신 없음, 근거 인용이 원문에 없음, 형식 오류는 보류."""
     if not isinstance(o, dict) or "_parse_error" in o:
         return "hold"
+    if o.get("is_incomplete") is True:  # v3: 문장 중간에서 끝난 구간
+        return "incomplete"
     if not o.get("confident") or not quoted(o.get("evidence"), sentence):
         return "hold"
     return "on" if (o.get("links_to_requirement_id") or o.get("is_background")) else "off"
@@ -234,8 +236,8 @@ def policy_alerts(states, ends, grace, n, cooldown, max_alerts, hold="reset"):
     for i, s in enumerate(states):
         if counts(s, ends[i], grace):
             run += 1
-        elif not (s == "hold" and hold == "skip"):
-            run = 0  # 정상, 유예 안의 이탈, (reset이면) 보류
+        elif not (s == "incomplete" or (s == "hold" and hold == "skip")):
+            run = 0  # 정상, 유예 안의 이탈, (reset이면) 보류. 미완성 구간은 세지도 끊지도 않음
         if run >= n and ends[i] - last >= cooldown and len(alerts) < max_alerts:
             alerts.append(i)
             last, run = ends[i], 0
@@ -250,7 +252,7 @@ def alert_chain(states, ends, i, grace, n, hold="reset"):
             out.append(j)
             if sum(states[k] == "off" for k in out) == n:
                 break
-        elif states[j] == "hold" and hold == "skip":
+        elif states[j] == "incomplete" or (states[j] == "hold" and hold == "skip"):
             out.append(j)
         else:
             break
@@ -271,6 +273,10 @@ def selftest():
     assert alert_chain(["off"] * 7, e, 3, 15, 2) == [2, 3]
     assert policy_alerts(["off"] * 7, e, 15, 1, 0, 9) == [2, 3, 4, 5, 6]
     assert edge_alerts([False, True, True, False, True]) == [1, 4]
+    st2 = ["on", "on", "off", "incomplete", "off", "on", "on"]
+    assert policy_alerts(st2, e, 15, 2, 20, 2) == [4]  # 미완성은 건너뜀 (reset이어도 끊지 않음)
+    assert alert_chain(st2, e, 4, 15, 2) == [2, 3, 4]
+    assert seg_state({"is_incomplete": True, "confident": False}, "x") == "incomplete"
     assert cohen_kappa(["on", "off", "on", "off"], ["on", "off", "on", "off"]) == 1.0
     assert cohen_kappa(["on", "on", "off", "off"], ["on", "off", "on", "off"]) == 0.0
     assert mcnemar([True, True, False], [False, True, True])[:2] == (1, 1)
@@ -312,7 +318,8 @@ def metrics(samples, alerts_of):
                 if after:
                     hit += 1
                     lat_n.append(after[0] - ds + 1)  # 이탈 시작 문장에서 바로 알리면 1
-                    lat_s.append(round(s["ends"][after[0]] - (s["ends"][ds - 1] if ds else 0), 2))
+                    start = s["drift_start_sec"] if s.get("drift_start_sec") is not None else (s["ends"][ds - 1] if ds else 0)
+                    lat_s.append(round(s["ends"][after[0]] - start, 2))
             out[t] = dict(n=len(S), recall=round(hit / len(S), 3), early_alert_rate=round(early / len(S), 3),
                           latency_sentences_median=med(lat_n), latency_sec_median=med(lat_s),
                           latency_sec_p90=pct(lat_s, 90), alerts_per_answer=round(statistics.mean(map(len, al)), 2))
@@ -351,7 +358,9 @@ def sentence_prf(samples, flags_of):
     for s in samples:
         sp = s["drift_span"]
         for i, lab in enumerate(flags_of(s)):
-            gold = bool(sp and sp[0] <= i <= sp[1])
+            if "seg_gold" in s and s["seg_gold"][i] is None:
+                continue  # 정상·이탈이 섞인 구간은 지표에서 제외 (따로 집계)
+            gold = s["seg_gold"][i] == 1 if "seg_gold" in s else bool(sp and sp[0] <= i <= sp[1])
             tp += lab and gold
             fp += lab and not gold
             fn += (not lab) and gold
@@ -425,7 +434,9 @@ def main():
     samples = []
     for r in pick_samples(rows, a.limit):
         samples.append(dict(source_id=r["source_id"], type=r["type"], question=r["question"], sentences=r["sentences"],
-                            drift_span=r["drift_sentence_span"], expected_alert=r["expected_alert"], ends=end_times(r["sentences"], CFG["sps"])))
+                            drift_span=r["drift_sentence_span"], expected_alert=r["expected_alert"],
+                            ends=r.get("ends") or end_times(r["sentences"], CFG["sps"]),
+                            **{k: r[k] for k in ("seg_gold", "silences", "drift_start_sec") if k in r}))
     rng = random.Random(CFG["seed"])
     per = CFG["repeat_n"] // len(TYPES)
     if CFG["repeats"] < 2:
@@ -475,6 +486,9 @@ def main():
             o = rec["out"] if isinstance(rec["out"], dict) else {}
             s["question_type"] = o.get("question_type")
             s["check_kw"] = {"star_applicable": o.get("star_applicable") is True}
+    if getattr(P, "USES_SILENCE", False):
+        for s in samples:
+            s.setdefault("check_kw", {})["silences"] = s.get("silences")
 
     # 2) 문장별 판단
     jobs = []
@@ -596,7 +610,15 @@ def main():
             v5a["mcnemar_vs_B"] = dict(zip(("B_only", "v5a_only", "p"), mcnemar(ok["B"], [correct(s, s["conditions"]["B_v5a"]["alerts"]) for s in samples])))
             v5a["hold_rate"] = round(sum(x == "hold" for s in samples for x in s["conditions"]["B_v5a"]["labels"]) / sum(len(s["sentences"]) for s in samples), 4)
             summary["B_v5a"] = metrics(samples, lambda s: s["conditions"]["B_v5a"]["alerts"])
-    extra = dict(answer=ans, sentence=prf, mcnemar=tests, kappa=kappa, v5a=v5a,
+    seg_report = None
+    if any("seg_gold" in s for s in samples):
+        mixed = [(s, i) for s in samples for i, g in enumerate(s["seg_gold"]) if g is None]
+        seg_report = dict(n_segments=sum(len(s["sentences"]) for s in samples), n_mixed=len(mixed),
+                          mixed_A_states=dict(Counter(s["conditions"]["A"]["labels"][i] for s, i in mixed)),
+                          mixed_0_drift=dict(Counter("이탈" if s["conditions"]["0"]["labels"][i] else "정상" for s, i in mixed)))
+    incomplete_rate = round(sum(x == "incomplete" for s in samples for x in s["conditions"]["A"]["labels"])
+                            / sum(len(s["sentences"]) for s in samples), 4)
+    extra = dict(answer=ans, sentence=prf, mcnemar=tests, kappa=kappa, v5a=v5a, segments=seg_report, incomplete_rate=incomplete_rate,
                  cost=dict(this_run_usd=round(STATE["new_cost"], 4), recorded_total_usd=0 if a.mock else round(spent_so_far(), 4)))
 
     hold_rate = Counter(x for s in samples for x in s["conditions"]["A"]["labels"])
@@ -662,6 +684,8 @@ def estimate(samples, rep_ids, strong_ids):
                 kw = {"star_applicable": True}
                 n["qtype"] += 1
                 usd["qtype"] += est_cost("qtype", CFG["model"], m)
+        if getattr(P, "USES_SILENCE", False):
+            kw["silences"] = s.get("silences")
         runs = range(CFG["repeats"]) if s["source_id"] in rep_ids else range(1)
         for i in range(len(s["sentences"])):
             for run in runs:
@@ -698,6 +722,11 @@ def extra_md(x):
         L += ["", "## v5-a (두 실행이 다르면 보류)", "",
               f"- 전체 정답 {v['correct_total']}/{v['n']}, 유형별 {v['correct_by_type']}, 알림 정밀도 {v['alert_precision']}, 보류 비율 {v['hold_rate']}",
               f"- B 대비 McNemar: B만 {v['mcnemar_vs_B']['B_only']}, v5-a만 {v['mcnemar_vs_B']['v5a_only']}, p = {v['mcnemar_vs_B']['p']:.2g}"]
+    if x.get("segments"):
+        g = x["segments"]
+        L += ["", f"## 섞인 구간 (정답 지표 제외) {g['n_mixed']}/{g['n_segments']}개", "",
+              f"- 기준서(A/B) 판단: {g['mixed_A_states']}", f"- 범용(0) 판단: {g['mixed_0_drift']}"]
+    L += ["", f"미완성 구간 비율(A/B): {x.get('incomplete_rate')}"]
     L += ["", f"비용: 이번 실행 ${x['cost']['this_run_usd']}, 기록된 누적 ${x['cost']['recorded_total_usd']}"]
     return "\n".join(L) + "\n"
 
