@@ -3,6 +3,7 @@
 실행 (저장소 루트에서): streamlit run llm_experiment_20261130/app.py
 """
 import html
+import importlib
 import json
 import sys
 import time
@@ -27,15 +28,39 @@ def load(p, mtime):  # mtime: 실험을 다시 돌려 파일이 바뀌면 새로
     return json.loads(Path(p).read_text(encoding="utf-8"))
 
 
-files = sorted(RES.glob("replay_*.json"), key=lambda p: ("mock" in p.name, p.name))  # replay_v1.json, replay_v2.json, ...
+# 결과 파일 이름 replay_{데이터}_{프롬프트}.json -> 사이드바 표시 이름 (긴 이름부터 맞춰야 _clean이 _filler_clean에 먹히지 않음)
+DATA_KO = [("synthetic_eval_test_filler_clean", "평가용 · 간투사 넣고 서버가 제거 (v4-b)"),
+           ("synthetic_eval_test_filler", "평가용 · 간투사 상위 10%"),
+           ("synthetic_eval_test_seg05", "평가용 · 침묵 0.5초 구간"),
+           ("synthetic_eval_test_clean", "평가용 · 간투사 제거 (최종 버전)"),
+           ("synthetic_eval_test_temp", "평가용 · 일시 이탈 50개 (Sol 비교)"),
+           ("synthetic_eval_test", "평가용"),
+           ("synthetic_eval", "개발용")]
+VER_KO = {"v1": "v1 기준서", "v2": "v2 + STAR", "v3": "v3 구간 입력", "v4": "v4 간투사 무시", "v5b": "v5-b few-shot"}
+
+
+def file_label(p):
+    stem = p.stem.removeprefix("replay_")
+    mock = stem.endswith("_mock")
+    stem = stem.removesuffix("_mock")
+    for key, ko in DATA_KO:
+        if stem.startswith(key + "_"):
+            ver = stem[len(key) + 1:]
+            return f"{VER_KO.get(ver, ver)} | {ko}" + (" (MOCK)" if mock else "")
+    return f"{stem} (이전 파일)" + (" (MOCK)" if mock else "")
+
+
+files = sorted(RES.glob("replay_*.json"), key=lambda p: ("MOCK" in file_label(p), "이전" in file_label(p), file_label(p)))
 if not files:
     st.error("실험 결과가 없습니다. 먼저 `python llm_experiment_20261130/run.py`를 실행하세요.")
     st.stop()
 
 sb = st.sidebar
-path = sb.selectbox("결과 파일", files, format_func=lambda p: p.name)
+path = sb.selectbox("프롬프트 버전 | 데이터", files, format_func=file_label)
 data = load(str(path), path.stat().st_mtime)
-sb.caption(f"프롬프트 {data['meta'].get('prompt_version', 'v1')}")
+ver = data["meta"].get("prompt_version", "v1")
+COND_KO = dict(COND_KO, B=f"TOKI {VER_KO.get(ver, ver)} (기준서 + 서버 규칙)")
+sb.caption(f"파일: {path.name}")
 if data["meta"]["mock"]:
     sb.warning("MOCK 결과입니다 (실제 API 판단 아님).")
 
@@ -45,7 +70,7 @@ def showcase(s):  # 발표 핵심 장면: 범용 LLM만 알림
     return bool(c["0"]["alerts"]) and not c["B"]["alerts"]
 
 
-typ = sb.radio("답변 유형", list(TYPE_KO), format_func=TYPE_KO.get)
+typ = sb.radio("답변 유형", [t for t in TYPE_KO if any(x["type"] == t for x in data["samples"])], format_func=TYPE_KO.get)
 cand = [s for s in data["samples"] if s["type"] == typ]
 if sb.checkbox("범용 LLM만 알림이 뜬 샘플만 (★)"):
     cand = [s for s in cand if showcase(s)] or cand
@@ -72,7 +97,7 @@ base = sb.selectbox("왼쪽 비교 대상", [c for c in ("0", "0+") if c in s["c
 speed = sb.slider("재생 속도 (배)", 1, 10, 4)
 show_gold = sb.checkbox("정답 이탈 구간 표시", value=True)
 
-tab_demo, tab_result = st.tabs(["나란히 재생", "실험 결과 표"])
+tab_demo, tab_prompt, tab_result = st.tabs(["나란히 재생", "입력 프롬프트", "실험 결과 표"])
 
 
 def esc(x):
@@ -187,6 +212,34 @@ with tab_demo:
                 link = j.get("links_to_requirement_id") if isinstance(j, dict) else None
                 st.markdown(f"- {i + 1}번 [{lab}] " + (f"{esc(req_text(link))}와 연결" if link else "")
                             + f" · `{esc(json.dumps(j, ensure_ascii=False))}`")
+
+with tab_prompt:
+    # 실험 때와 같은 버전의 프롬프트 파일로 메시지를 다시 만든다 (같은 함수·같은 입력이라 실제로 보낸 메시지와 같음)
+    P = importlib.import_module(f"prompts_{ver}")
+    mcfg = data["meta"]["config"]
+    n_s = len(s["sentences"])
+    i = st.slider("몇 번째 문장 시점의 입력인가", 1, n_s, n_s, key=f"p_{path.name}_{s['source_id']}") - 1
+    st.caption("문장이 하나 들어올 때마다 아래 메시지를 한 번씩 보냈어요. 범용 LLM은 같은 모델(Luna)과 더 큰 모델(Sol)에 똑같은 프롬프트를 보냈고, TOKI는 Luna만 썼어요.")
+    for col, cond in zip(st.columns(2), (base, "B")):
+        model = mcfg["strong"] if cond == "0+" else mcfg["model"]
+        msgs = P.simple_msgs(s["question"], s["sentences"], i) if cond in ("0", "0+") else \
+            P.check_msgs(s["question"], s["requirements"], s["sentences"], i, **s.get("check_kw", {}))
+        with col:
+            st.markdown(f"**{esc(COND_KO[cond])}** · 모델 `{model}` · 프롬프트 `prompts_{ver}.py`")
+            for m in msgs:
+                st.caption("시스템 메시지" if m["role"] == "system" else "사용자 메시지")
+                st.code(m["content"], language=None, wrap_lines=True)
+            st.caption(f"모델 응답 ({i + 1}번 문장)")
+            st.json(s["conditions"][cond]["judgments"][i])
+    with st.expander("질문 분석 단계 프롬프트 (답변 전 질문별 1회, TOKI만)"):
+        for m in P.req_msgs(s["question"]):
+            st.code(m["content"], language=None, wrap_lines=True)
+        st.caption(f"응답 → 요구사항 ({s.get('requirements_source', 'AI 생성')})")
+        st.json(s.get("requirements", []))
+        if hasattr(P, "qtype_msgs"):
+            st.caption("질문 유형·STAR 적용 여부 (v2부터)")
+            for m in P.qtype_msgs(s["question"]):
+                st.code(m["content"], language=None, wrap_lines=True)
 
 with tab_result:
     md = path.with_name(path.name.replace("replay", "summary").replace(".json", ".md"))
