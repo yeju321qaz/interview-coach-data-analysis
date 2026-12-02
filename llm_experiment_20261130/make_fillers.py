@@ -48,7 +48,9 @@ cl = [clean(x) for x in fill]
 for x, f, c in zip(src, fill, cl):
     assert len(f["sentences"]) == len(x["sentences"]) == len(c["sentences"])
     assert [w for s in f["sentences"] for w in s.split() if w not in FILLERS] == [w for s in x["sentences"] for w in s.split() if w not in FILLERS]
-for name, rows in [("filler", fill), ("filler_clean", cl)]:
+orig_clean = [clean(x) for x in src]  # 최종 버전(v2 + v4-b) 평가 입력: 원문의 독립 '어'·'음'만 지움 (= filler_clean과 같음)
+assert [x["sentences"] for x in orig_clean] == [x["sentences"] for x in cl]
+for name, rows in [("filler", fill), ("filler_clean", cl), ("clean", orig_clean)]:
     with open(ROOT / f"outputs/synthetic_eval_test_{name}.jsonl", "w", encoding="utf-8") as f:
         for r in rows:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
