@@ -347,7 +347,7 @@ footer ul { padding-left: 18px; }
 <li>공식 소개는 라벨 구축량 84,134건을 기재한다. 로컬 76,106건을 AI Hub 전체 구축량이라고 말하지 않는다. 차이 8,028건의 부재 원인은 이번 조사에서 확정하지 않았다. 출처: <a href="https://aihub.or.kr/aihubdata/data/view.do?dataSetSn=71592">AI Hub</a>, 2026-10-29 확인.</li>
 </ul>
 <h2>6. 재현 명령</h2>
-<p>프로젝트 루트 PowerShell에서 <code>verification_20261029/run.ps1</code>을 사용한다. 실행 환경 변경 시 <code>requirements_verified.txt</code>를 참고하되 기존 원본 분석은 직접 실행하지 않는다. 감사와 보고서 생성까지의 정확한 순서는 <code>README.md</code>에 정리했다. 검증 폴더에서 재실행하면 그 안의 생성물을 갱신하므로 사람이 입력한 검수·라벨 CSV는 먼저 별도 사본으로 보관한다.</p>
+<p>프로젝트 루트 PowerShell에서 <code>01_verification/run.ps1</code>을 사용한다. 실행 환경 변경 시 <code>requirements_verified.txt</code>를 참고하되 기존 원본 분석은 직접 실행하지 않는다. 감사와 보고서 생성까지의 정확한 순서는 <code>README.md</code>에 정리했다. 검증 폴더에서 재실행하면 그 안의 생성물을 갱신하므로 사람이 입력한 검수·라벨 CSV는 먼저 별도 사본으로 보관한다.</p>
 <h2>7. 웹사이트 확인</h2>
 <p>기존 HTML·CSS·JavaScript를 유지하고 별도 검증 섹션과 상세 보고서 페이지를 추가했다. Chrome의 file URL에서 실제 렌더링을 점검했다. 기존 SVG 그래프 4개, 새 섹션 1개, 추가 이미지 로드, 상세 페이지 표 9개를 확인했고 JavaScript page error는 0개였다. 390px 모바일 화면의 document width도 390px로 전체 가로 넘침은 없었다. 데스크톱 화면을 직접 시각 확인했다. 결과와 화면은 <code>web_check.json</code> 및 <code>*_desktop.png</code>, <code>index_mobile.png</code>에 있다. 외부 공개·배포는 하지 않았다.</p>
 <table>

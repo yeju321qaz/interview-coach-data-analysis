@@ -337,20 +337,20 @@ main table{width:100%;display:block;overflow:auto;border-collapse:collapse;font-
 <p>프로젝트 루트 PowerShell에서 <code>$verificationPython</code>을 기존 검증에 사용한 Python 경로로 지정한다.</p>
 <pre><code class="language-powershell">$verificationPython = &#39;C:/Users/user/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe&#39;
 # 안전한 사전 점검: API/모델 실행 없음
-&amp; $verificationPython phase2_review_stt_20261029/stt/experiment.py run --provider local
+&amp; $verificationPython 02_review_stt/stt/experiment.py run --provider local
 </code></pre>
 <p>다음 명령은 <strong>승인·환경 준비 후에만</strong> 실행하는 예시이며 이번 작업에서는 실행하지 않았다. Google 인증은 SDK의 Application Default Credentials를 준비해야 한다. Azure는 <code>AZURE_SPEECH_KEY</code>, <code>AZURE_SPEECH_REGION</code>, Google은 <code>GOOGLE_CLOUD_PROJECT</code> 환경변수가 필요하다.</p>
 <pre><code class="language-powershell"># 로컬 모델이 이미 존재할 때만
-&amp; $verificationPython phase2_review_stt_20261029/stt/experiment.py run --provider local --execute --model-dir &#39;D:/models/whisper-small-ct2&#39; --limit 1 --output phase2_review_stt_20261029/stt/local_smoke.jsonl
+&amp; $verificationPython 02_review_stt/stt/experiment.py run --provider local --execute --model-dir &#39;D:/models/whisper-small-ct2&#39; --limit 1 --output 02_review_stt/stt/local_smoke.jsonl
 # 승인된 유료·외부 전송 실험: 우선 1개만
-&amp; $verificationPython phase2_review_stt_20261029/stt/experiment.py run --provider google --execute --allow-paid --data-permission-confirmed --limit 1 --output phase2_review_stt_20261029/stt/google_smoke.jsonl
-&amp; $verificationPython phase2_review_stt_20261029/stt/experiment.py run --provider azure --execute --allow-paid --data-permission-confirmed --limit 1 --output phase2_review_stt_20261029/stt/azure_smoke.jsonl
+&amp; $verificationPython 02_review_stt/stt/experiment.py run --provider google --execute --allow-paid --data-permission-confirmed --limit 1 --output 02_review_stt/stt/google_smoke.jsonl
+&amp; $verificationPython 02_review_stt/stt/experiment.py run --provider azure --execute --allow-paid --data-permission-confirmed --limit 1 --output 02_review_stt/stt/azure_smoke.jsonl
 # 청취 정답 완료 후, 각 모델의 결과를 별도 평가
-&amp; $verificationPython phase2_review_stt_20261029/stt/experiment.py score --predictions phase2_review_stt_20261029/stt/google_smoke.jsonl --reference-source verified --output phase2_review_stt_20261029/stt/google_scores.json
+&amp; $verificationPython 02_review_stt/stt/experiment.py score --predictions 02_review_stt/stt/google_smoke.jsonl --reference-source verified --output 02_review_stt/stt/google_scores.json
 </code></pre>
 <p>실제 데이터와 테스트용 문자열을 섞지 않는다. 모델 호출 없이 진행한 단위 검증은 CER 구현·실행 게이트·표본 해시 확인의 근거일 뿐, STT 성능 근거가 아니다. 간투사 보존 프롬프트·VAD 옵션·중첩 청크 정책 튜닝은 후속 개발에서 같은 개발 세트로만 비교하고 최종 테스트는 고정한다.</p>
 <h1>기존 80건 녹음 계획 보완</h1>
-<p>2026-10-29. 기존 <code>verification_20261029/collection/recording_plan_80.csv</code>와 수집·라벨링 계획은 보존했다. 수정안은 <code>collection/recording_plan_80_v2.csv</code>이며 녹음 건수·화자 ID·질문·목표 유형·개발/검증/테스트 배정은 동일하다. 신규 녹음 완료 수는 0건이다.</p>
+<p>2026-10-29. 기존 <code>01_verification/collection/recording_plan_80.csv</code>와 수집·라벨링 계획은 보존했다. 수정안은 <code>collection/recording_plan_80_v2.csv</code>이며 녹음 건수·화자 ID·질문·목표 유형·개발/검증/테스트 배정은 동일하다. 신규 녹음 완료 수는 0건이다.</p>
 <h2>1. 배분과 순서·기억 효과</h2>
 <p>20명 × 4유형 = 80건을 유지한다. 정상/지속 이탈/일시 이탈 후 복귀/STAR 누락은 각각 20건이며, 개발 32건(유형별 8), 검증 16건(유형별 4), 테스트 32건(유형별 8)이다.</p>
 <p>단순 순환 순서 대신 네 가지 Williams 순서를 5명씩 배정했다. A=정상, B=지속 이탈, C=일시 이탈, D=STAR 누락일 때 순서는 <strong>A-B-D-C / B-C-A-D / C-D-B-A / D-A-C-B</strong>다. 전체와 각 분할에서 유형별 등장 위치가 균형을 이루며 직전 유형의 영향도 균형화한다. 이는 실험 설계상의 균형이며 기억 효과가 사라졌다는 측정 결과가 아니다.</p>
@@ -363,7 +363,7 @@ main table{width:100%;display:block;overflow:auto;border-collapse:collapse;font-
 <h2>3. 분할 검증</h2>
 <p><code>validate_split.py</code>는 화자와 질문군을 연결한 그래프의 연결요소가 둘 이상의 분할에 나타나는지 검사한다. 계획 ID 기준으로 화자 20명·질문군 20개가 분리돼 있다. <strong>서로 다른 질문군 ID가 의미상 독립이라는 보장은 아직 없다.</strong> 실제 참여자 중복 여부도 미확인이다.</p>
 <p>예를 들어 F001 ‘팀 갈등 조정’(개발)과 F010 ‘반대자 설득’(검증), F008 ‘품질 개선’(개발)과 F015 ‘피드백 수용’(테스트)은 의미 중복 여부를 사람이 점검할 후보다. 이 두 쌍을 동일 질문군이라고 확정한 것은 아니다. <code>semantic_family_map.csv</code>에 두 라벨러가 검토한 최종 의미 질문군을 입력하고 다음 명령으로 다시 검사한다.</p>
-<pre><code class="language-powershell">&amp; $verificationPython phase2_review_stt_20261029/collection/validate_split.py --family-map phase2_review_stt_20261029/collection/semantic_family_map.csv --output phase2_review_stt_20261029/collection/split_check_semantic.json
+<pre><code class="language-powershell">&amp; $verificationPython 02_review_stt/collection/validate_split.py --family-map 02_review_stt/collection/semantic_family_map.csv --output 02_review_stt/collection/split_check_semantic.json
 </code></pre>
 <p>모든 20개 질문군의 최종 매핑과 검토자를 채운 뒤 실행한다. 분할 충돌이 생기면 <strong>녹음 전에</strong> 같은 의미 질문군의 전체 연결요소를 같은 분할로 이동하거나, 한쪽 질문을 다른 의미 질문으로 교체한다. 그 후 분할별 유형 균형을 다시 점검한다. 검증 편의를 위해 실제 검토되지 않은 의미 매핑을 자동 작성하지 않았다.</p>
 <p>실제 수집 후 <code>actual_speaker_id</code>와 <code>actual_question_family_id</code>를 채워 재실행한다. 계획표 통과와 실제 데이터 분리 완료는 구분한다. 테스트 정답은 담당자만 보관하고 최종 정책 고정 전 개발자가 열지 않는다. 기존 AI Hub의 화자 고유 ID는 확인되지 않았으므로 그 데이터의 화자 독립성을 대신 보증하지 않는다.</p>
